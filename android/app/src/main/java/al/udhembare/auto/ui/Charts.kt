@@ -303,8 +303,83 @@ fun ChargingCurveChart(
         Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("0%", style = MaterialTheme.typography.labelSmall, color = labelColor)
             Text("50%", style = MaterialTheme.typography.labelSmall, color = labelColor)
-            Text("80%", style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text("80% (ngadalësohet)", style = MaterialTheme.typography.labelSmall, color = labelColor)
             Text("100%", style = MaterialTheme.typography.labelSmall, color = labelColor)
         }
     }
 }
+
+/** Exact port of dist/terrain-ui.mjs interactive elevation chart + live scrubber moving the map marker. */
+@Composable
+fun InteractiveTerrainChart(
+    terrain: TerrainProfile,
+    selectedIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val pts = terrain.points
+    if (pts.size < 2) return
+    val clampedIdx = selectedIndex.coerceIn(0, pts.lastIndex)
+    val selected = pts[clampedIdx]
+    val seg = terrain.segments.getOrNull(clampedIdx.coerceAtMost(terrain.segments.lastIndex))
+    val minE = terrain.minM ?: 0.0
+    val maxE = (terrain.maxM ?: 100.0).coerceAtLeast(minE + 20.0)
+    val rangeE = (maxE - minE).coerceAtLeast(10.0)
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(126.dp)) {
+            val w = size.width
+            val h = size.height
+            val pad = 8.dp.toPx()
+            val ch = (h - pad * 2).coerceAtLeast(1f)
+            val totalKm = terrain.totalKm.coerceAtLeast(1.0)
+            fun xOf(km: Double) = ((km / totalKm).coerceIn(0.0, 1.0) * w).toFloat()
+            fun yOf(elev: Double) = pad + ((1.0 - (elev - minE) / rangeE) * ch).toFloat()
+
+            for (f in listOf(0f, 0.5f, 1f)) {
+                val y = pad + f * ch
+                drawLine(gridColor, Offset(0f, y), Offset(w, y), strokeWidth = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)))
+            }
+            for (i in 1 until pts.size) {
+                val a = pts[i - 1]
+                val b = pts[i]
+                val ea = a.elevationM ?: continue
+                val eb = b.elevationM ?: continue
+                val c = parseHex(terrain.segments.getOrNull(i - 1)?.grade?.colorHex ?: "#7F8790")
+                drawLine(c, Offset(xOf(a.km), yOf(ea)), Offset(xOf(b.km), yOf(eb)), strokeWidth = 3.5.dp.toPx(), cap = StrokeCap.Round)
+            }
+            // Live cursor line + dot
+            val cx = xOf(selected.km)
+            drawLine(EvAmber, Offset(cx, 0f), Offset(cx, h), strokeWidth = 2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f)))
+            selected.elevationM?.let { e ->
+                drawCircle(EvAmber, radius = 6.dp.toPx(), center = Offset(cx, yOf(e)))
+                drawCircle(Color.White, radius = 2.5.dp.toPx(), center = Offset(cx, yOf(e)))
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("0 km · ${minE.toInt()}m min", style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(String.format(Locale.ROOT, "%.0f km · %dm maks", terrain.totalKm, maxE.toInt()), style = MaterialTheme.typography.labelSmall, color = labelColor)
+        }
+        androidx.compose.material3.Slider(
+            value = clampedIdx.toFloat(),
+            onValueChange = { onSelectIndex(it.toInt()) },
+            valueRange = 0f..pts.lastIndex.toFloat(),
+        )
+        Text(
+            text = String.format(
+                Locale.ROOT,
+                "%.1f km · %s · %s · %s",
+                selected.km,
+                selected.elevationM?.let { "${it.toInt()} m" } ?: "pa lartësi",
+                seg?.gradePercent?.let { String.format(Locale.ROOT, "%.1f%%", it) } ?: "—%",
+                seg?.grade?.label ?: "",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
