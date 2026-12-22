@@ -158,6 +158,8 @@ private fun shareStation(context: Context, station: Station) {
 // 1. CALM, DRIVER-FIRST MAP + ROUTE ALTERNATIVES PICKER
 // ============================================================
 
+private enum class RouteSheetState { MINIMIZED, ALTERNATIVES, DETAILS }
+
 @Composable
 fun MapPlannerScreen(
     state: MainUiState,
@@ -171,7 +173,7 @@ fun MapPlannerScreen(
         ThemeMode.DARK -> true
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
     }
-    var detailsExpanded by remember { mutableStateOf(false) }
+    var sheetMode by remember { mutableStateOf(RouteSheetState.ALTERNATIVES) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Full-screen calm MapLibre GL map
@@ -333,116 +335,203 @@ fun MapPlannerScreen(
                     }
                 }
             } else {
-                // Google Maps-style Route Alternatives Sheet + Elevation + NISU 3D!
-                Surface(
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    shadowElevation = 12.dp,
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .heightIn(max = if (detailsExpanded) 490.dp else 248.dp),
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                        // Header row + expand toggle
+                // 3-State Google Maps-style Route Panel: MINIMIZED -> ALTERNATIVES -> DETAILS
+                val detailsExpanded = sheetMode == RouteSheetState.DETAILS
+                if (sheetMode == RouteSheetState.MINIMIZED) {
+                    // Ultra-compact calm pill keeping 90% of the map unobstructed!
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        shadowElevation = 8.dp,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 14.dp, vertical = 14.dp)
+                            .clickable { sheetMode = RouteSheetState.ALTERNATIVES },
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { detailsExpanded = !detailsExpanded }
-                                .padding(bottom = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            Icon(Icons.Rounded.ExpandLess, contentDescription = "Shfaq alternativat", tint = BrandBlue)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "${state.routeOptions.size} opcione rruge · ${selectedOpt.label}",
-                                    style = MaterialTheme.typography.titleSmall,
+                                    text = "${selectedOpt.label} · ${formatDuration(selectedOpt.journey.totalMinutes)}",
+                                    style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = "Prek rrugën në hartë ose kartë për të ndryshuar",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Icon(
-                                if (detailsExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
-                                contentDescription = if (detailsExpanded) "Zvogëlo" else "Zgjero",
-                            )
-                        }
-
-                        // Horizontal Google Maps-style Alternative Route Cards!
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            itemsIndexed(state.routeOptions) { idx, opt ->
-                                RouteOptionCard(
-                                    option = opt,
-                                    selected = idx == state.selectedRouteIndex,
-                                    minReserve = state.vehicle.minReservePercent,
-                                    onClick = { vm.selectRouteOption(idx) },
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.height(10.dp))
-
-                        // Weather hazard alert pill (if any!)
-                        val advisories = selectedOpt.weather?.advisories.orEmpty()
-                        if (advisories.isNotEmpty() && !detailsExpanded) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(EvAmber.copy(alpha = 0.14f))
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = EvAmber, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = advisories.joinToString(" · ") { it.label },
-                                    style = MaterialTheme.typography.labelSmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                Text(
+                                    text = String.format(
+                                        Locale.ROOT,
+                                        "%.0f km · %d%% mbërr.",
+                                        selectedOpt.journey.totalDistanceKm,
+                                        selectedOpt.journey.arrivalSoc.toInt(),
+                                    ) + if (selectedOpt.reserveViolated) " · ⚠️ rezervë" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selectedOpt.reserveViolated) EvRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
                             }
-                            Spacer(Modifier.height(8.dp))
-                        }
-
-                        // Primary CTA: In-App 3D Turn-by-Turn Navigation!
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
                             Button(
                                 onClick = vm::startInAppNavigation,
                                 shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
-                                modifier = Modifier.weight(1.4f).height(46.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.height(38.dp),
                             ) {
-                                Icon(Icons.Rounded.Navigation, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("NISU · 3D", fontWeight = FontWeight.Bold)
-                            }
-                            FilledTonalButton(
-                                onClick = { detailsExpanded = !detailsExpanded },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f).height(46.dp),
-                            ) {
-                                Icon(Icons.Rounded.Terrain, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Navigation, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text(if (detailsExpanded) "Mbyll" else "Lartësia & EV", maxLines = 1)
+                                Text("Nisu", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                             }
                         }
-
-                        // Expanded Elevation Profile + Weather + ABRP Charging Stops Timeline
-                        AnimatedVisibility(visible = detailsExpanded) {
-                            Column(
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                        shadowElevation = 12.dp,
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .heightIn(max = if (detailsExpanded) 490.dp else 264.dp),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            // Header row with explicit Minimizo & expand buttons
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 12.dp)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    .padding(bottom = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            sheetMode = if (detailsExpanded) RouteSheetState.ALTERNATIVES else RouteSheetState.DETAILS
+                                        },
+                                ) {
+                                    Text(
+                                        text = "${state.routeOptions.size} opcione rruge · ${selectedOpt.label}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "Prek rrugën në hartë ose kartë për të ndryshuar",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { sheetMode = RouteSheetState.MINIMIZED },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Icon(Icons.Rounded.ExpandMore, contentDescription = "Minimizo panelin", modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(2.dp))
+                                    Text("Minimizo", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+
+                            // Horizontal Google Maps-style Alternative Route Cards!
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                itemsIndexed(state.routeOptions) { idx, opt ->
+                                    RouteOptionCard(
+                                        option = opt,
+                                        selected = idx == state.selectedRouteIndex,
+                                        minReserve = state.vehicle.minReservePercent,
+                                        onClick = { vm.selectRouteOption(idx) },
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(8.dp))
+
+                            // Reserve violation warning (strict web-app safety parity!)
+                            if (selectedOpt.reserveViolated) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(EvRed.copy(alpha = 0.14f))
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = EvRed, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Cenon rezervën (${state.vehicle.minReservePercent.toInt()}%). Zgjero korridorin ose rrit SoC.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EvRed,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                            }
+
+                            // Weather hazard alert pill (if any!)
+                            val advisories = selectedOpt.weather?.advisories.orEmpty()
+                            if (advisories.isNotEmpty() && !detailsExpanded) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(EvAmber.copy(alpha = 0.14f))
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = EvAmber, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = advisories.joinToString(" · ") { it.label },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                            }
+
+                            // Primary CTA: In-App 3D Turn-by-Turn Navigation!
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = vm::startInAppNavigation,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
+                                    modifier = Modifier.weight(1.4f).height(46.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Navigation, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("NISU · 3D", fontWeight = FontWeight.Bold)
+                                }
+                                FilledTonalButton(
+                                    onClick = {
+                                        sheetMode = if (detailsExpanded) RouteSheetState.ALTERNATIVES else RouteSheetState.DETAILS
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.weight(1f).height(46.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Terrain, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (detailsExpanded) "Mbyll" else "Lartësia & EV", maxLines = 1)
+                                }
+                            }
+
+                            // Expanded Elevation Profile + Weather + ABRP Charging Stops Timeline
+                            AnimatedVisibility(visible = detailsExpanded) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 12.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
                                 // Combined Elevation + SoC% chart!
                                 ElevationAndSocChart(
                                     journey = selectedOpt.journey,
@@ -515,6 +604,7 @@ fun MapPlannerScreen(
                         }
                     }
                 }
+                }
             }
         }
 
@@ -563,10 +653,10 @@ private fun RouteOptionCard(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(option.label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = if (selected) BrandBlue else MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
-                    "${j.arrivalSoc.toInt()}%",
+                    (if (option.reserveViolated) "⚠️ " else "") + "${j.arrivalSoc.toInt()}%",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.ExtraBold,
-                    color = socColor(j.arrivalSoc, minReserve),
+                    color = if (option.reserveViolated) EvRed else socColor(j.arrivalSoc, minReserve),
                 )
             }
             Text(formatDuration(j.totalMinutes), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)

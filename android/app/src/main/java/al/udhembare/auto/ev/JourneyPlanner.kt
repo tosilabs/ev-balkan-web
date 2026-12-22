@@ -346,6 +346,8 @@ object JourneyPlanner {
         line: List<Geo.Point> = emptyList(),
         matrixEstimated: Boolean = false,
         budget: Double? = null,
+        terrain: TerrainProfile? = null,
+        weather: RouteWeatherSummary? = null,
     ): PlannedJourney {
         if (profile.socPercent < profile.minReservePercent) {
             throw IllegalArgumentException(
@@ -385,6 +387,20 @@ object JourneyPlanner {
             }
         }
 
+        fun weatherTempBetween(fromKm: Double, toKm: Double): Double? {
+            if (profile.temperatureC != null) return profile.temperatureC
+            val known = weather?.points?.filter { it.temperatureC != null }.orEmpty()
+            if (known.isEmpty()) return null
+            val inside = known.filter { it.km in fromKm..toKm }
+            val samples = inside.ifEmpty {
+                listOf(
+                    known.minBy { kotlin.math.abs(it.km - fromKm) },
+                    known.minBy { kotlin.math.abs(it.km - toKm) },
+                )
+            }
+            return samples.mapNotNull { it.temperatureC }.average()
+        }
+
         fun score(x: Label): Double = when (mode) {
             PlanMode.COST -> if (x.costKnown) x.cost else Double.POSITIVE_INFINITY
             PlanMode.RESERVE -> x.minutes + max(0.0, 30.0 - x.soc) * 3.0
@@ -415,7 +431,17 @@ object JourneyPlanner {
                     if (!meters.isFinite() || meters < 0 || !seconds.isFinite() || seconds < 0) continue
 
                     val legKm = meters / 1000.0
-                    val used = EnergyModel.energyForKm(legKm, profile)
+                    val fromKm = progress(i)
+                    val toKm = progress(j)
+                    val (ascM, descM) = terrain?.between(fromKm, toKm) ?: (0.0 to 0.0)
+                    val segTemp = weatherTempBetween(fromKm, toKm)
+                    val used = EnergyModel.energyForKm(
+                        km = legKm,
+                        profile = profile,
+                        ascentM = ascM,
+                        descentM = descM,
+                        temperatureC = segTemp,
+                    )
                     val arrivalSoc = current.soc - used / profile.usableKwh * 100.0
                     if (arrivalSoc + 1e-6 < profile.minReservePercent) continue
 

@@ -28,6 +28,7 @@ data class RouteOption(
     val weather: RouteWeatherSummary?,
     val corridorStations: List<Station>,
     val note: String,
+    val reserveViolated: Boolean = false,
 )
 
 data class AlternativesResult(
@@ -150,45 +151,31 @@ class EvRouteRepository(private val context: Context) {
             throw IOException("Zgjidh itinerar automobilistik deri në 1500 km.")
         }
 
-        // Single bounding box spanning ALL alternatives so we hit the charger registry only once!
-        val allPts = navRoutes.flatMap { it.line }
         val clampedCorridor = corridorKm.coerceIn(1.0, 40.0)
-        val south = allPts.minOf { it.lat() }
-        val north = allPts.maxOf { it.lat() }
-        val west = allPts.minOf { it.lon() }
-        val east = allPts.maxOf { it.lon() }
-        val latPad = clampedCorridor / 110.0
-        val lonPad = clampedCorridor / (110.0 * kotlin.math.cos(Math.toRadians(north + latPad)).coerceAtLeast(0.1))
-
-        val outcome = multiSource.load(
-            box = doubleArrayOf(south - latPad, west - lonPad, north + latPad, east + lonPad),
-            center = origin,
-            line = null,
-            options = SearchOptions(100.0, 0.0, "Të dy"),
-        )
-        // Wait: multiSource with line=null filtered by 100 km around origin! We must filter per-route properly.
-        // Fetch raw pool using box across entire route instead:
-        val rawPool = loadBoxStations(
-            doubleArrayOf(south - latPad, west - lonPad, north + latPad, east + lonPad),
-            origin,
-        ).ifEmpty { outcome.stations }
-
         val shortestDist = navRoutes.minOf { it.totalKm }
         val fastestDur = navRoutes.minOf { it.durationSeconds }
 
         val options = coroutineScope {
             navRoutes.mapIndexed { idx, nav ->
                 async {
-                    val projected = rawPool.mapNotNull { s ->
-                        val proj = Geo.project(s.point(), nav.line)
-                        if (proj.offsetKm() <= clampedCorridor) {
-                            Station(
-                                s.id(), s.name(), s.point(), s.address(), s.connectors(), s.power(),
-                                s.tariff(), s.provider(), s.hours(), s.source(), s.updated(),
-                                proj.offsetKm(), proj.alongKm(), true, s.maxDcKw(), s.maxAcKw(),
-                            )
-                        } else null
-                    }.sortedWith(compareBy<Station> { it.progressKm() }.thenBy { it.distanceKm() })
+                    val south = nav.line.minOf { it.lat() }
+                    val north = nav.line.maxOf { it.lat() }
+                    val west = nav.line.minOf { it.lon() }
+                    val east = nav.line.maxOf { it.lon() }
+                    val latPad = clampedCorridor / 110.0
+                    val lonPad = clampedCorridor / (110.0 * kotlin.math.cos(Math.toRadians(north + latPad)).coerceAtLeast(0.1))
+                    val outcome = multiSource.load(
+                        box = doubleArrayOf(south - latPad, west - lonPad, north + latPad, east + lonPad),
+                        center = origin,
+                        line = nav.line,
+                        options = SearchOptions(clampedCorridor, 0.0, "Të dy"),
+                    )
+                    val projected = outcome.stations
+
+                    val terrainDeferred = async { TerrainService.loadTerrain(nav.line) }
+                    val weatherDeferred = async { WeatherService.loadRouteWeather(nav.line, nav.durationSeconds / 60.0) }
+                    val terrain = terrainDeferred.await()
+                    val weather = weatherDeferred.await()
 
                     val candidates = JourneyPlanner.planningCandidates(
                         stations = projected,
@@ -197,16 +184,16 @@ class EvRouteRepository(private val context: Context) {
                         excludedIds = excludedStationIds,
                     )
                     var estimated = false
-                    val matrix = if (idx == 0 && candidates.isNotEmpty()) {
+                    val matrix = if (candidates.isNotEmpty()) {
                         fetchMatrix(usedHost, origin, destination, candidates) ?: run {
                             estimated = true
                             JourneyPlanner.estimateMatrix(nav.totalKm, nav.durationSeconds / 60.0, candidates)
                         }
                     } else {
-                        estimated = true
                         JourneyPlanner.estimateMatrix(nav.totalKm, nav.durationSeconds / 60.0, candidates)
                     }
 
+                    var reserveViolated = false
                     val journey = runCatching {
                         JourneyPlanner.optimize(
                             originLabel = originLabel,
@@ -220,10 +207,15 @@ class EvRouteRepository(private val context: Context) {
                             mode = mode,
                             line = nav.line,
                             matrixEstimated = estimated,
+                            terrain = terrain,
+                            weather = weather,
                         )
                     }.getOrElse {
-                        // Graceful direct-estimate fallback so user still sees the route option even if reserve is violated
-                        val estUsed = EnergyModel.energyForKm(nav.totalKm, profile)
+                        reserveViolated = true
+                        val totalAsc = terrain?.ascentM ?: 0.0
+                        val totalDesc = terrain?.descentM ?: 0.0
+                        val estTemp = profile.temperatureC ?: weather?.avgTempC
+                        val estUsed = EnergyModel.energyForKm(nav.totalKm, profile, totalAsc, totalDesc, estTemp)
                         val arrSoc = (profile.socPercent - estUsed / profile.usableKwh * 100.0).coerceAtLeast(0.0)
                         PlannedJourney(
                             originLabel = originLabel,
@@ -250,11 +242,6 @@ class EvRouteRepository(private val context: Context) {
                         )
                     }
 
-                    val terrainDeferred = async { TerrainService.loadTerrain(nav.line) }
-                    val weatherDeferred = async { WeatherService.loadRouteWeather(nav.line, nav.durationSeconds / 60.0) }
-                    val terrain = terrainDeferred.await()
-                    val weather = weatherDeferred.await()
-
                     val label = when {
                         navRoutes.size == 1 -> "Rruga kryesore"
                         nav.durationSeconds <= fastestDur + 5.0 -> "Më e shpejta"
@@ -271,13 +258,14 @@ class EvRouteRepository(private val context: Context) {
                         weather = weather,
                         corridorStations = projected,
                         note = outcome.note,
+                        reserveViolated = reserveViolated,
                     )
                 }
             }.awaitAll()
         }
 
         val combinedStations = options.flatMap { it.corridorStations }.distinctBy { it.id() }
-        AlternativesResult(options, combinedStations, outcome.note)
+        AlternativesResult(options, combinedStations, options.firstOrNull()?.note.orEmpty())
     }
 
     /** Recompute turn-by-turn route for off-route rerouting during active 3D navigation. */
@@ -300,83 +288,6 @@ class EvRouteRepository(private val context: Context) {
             }
             throw IOException("Rillogaritja e rrugës dështoi.")
         }
-
-    private fun loadBoxStations(box: DoubleArray, anchor: Geo.Point): List<Station> {
-        val enabled = store.enabledSources()
-        val results = mutableListOf<Station>()
-        if (ChargerSourceId.REGISTRY in enabled) {
-            runCatching {
-                val snap = RegistryClient(context).load(box)
-                val opts = SearchOptions(100.0, 0.0, "Të dy")
-                val arr = snap.elements()
-                val parsed = mutableListOf<Station>()
-                val seen = mutableSetOf<String>()
-                for (i in 0 until arr.length()) {
-                    val el = arr.optJSONObject(i) ?: continue
-                    val p = el.optJSONObject("center") ?: el
-                    if (!p.has("lat") || !p.has("lon")) continue
-                    val lat = p.optDouble("lat")
-                    val lon = p.optDouble("lon")
-                    if (!lat.isFinite() || !lon.isFinite()) continue
-                    if (lat < box[0] || lat > box[2] || lon < box[1] || lon > box[3]) continue
-                    val t = el.optJSONObject("tags") ?: JSONObject()
-                    if (t.optString("access") in setOf("private", "no") || t.optString("operational_status") == "closed") continue
-                    val id = "${el.optString("type")}/${el.optString("id")}"
-                    if (!seen.add(id)) continue
-                    var maxDc = 0.0
-                    var maxAc = 0.0
-                    val conns = el.optJSONArray("connections")
-                    if (conns != null) {
-                        for (j in 0 until conns.length()) {
-                            val c = conns.optJSONObject(j) ?: continue
-                            val kw = c.optDouble("power", 0.0).takeIf { it.isFinite() && it > 0 } ?: 0.0
-                            when (c.optString("label")) {
-                                "CCS2" -> maxDc = maxOf(maxDc, kw)
-                                "Type 2" -> maxAc = maxOf(maxAc, kw)
-                            }
-                        }
-                    }
-                    val labels = buildList {
-                        if (maxDc > 0 || t.optString("socket:type2_combo").let { it.isNotBlank() && it != "0" && it != "no" }) add("CCS2")
-                        if (maxAc > 0 || t.optString("socket:type2").let { it.isNotBlank() && it != "0" && it != "no" }) add("Type 2")
-                    }
-                    if (labels.isEmpty()) continue
-                    val maxP = maxOf(maxDc, maxAc)
-                    val src = when (el.optString("type")) {
-                        "ocm" -> "Open Charge Map"
-                        "fines" -> "Fines Charging"
-                        "myfah" -> "MYFAH"
-                        "zagreb" -> "Qyteti i Zagrebit"
-                        "community" -> "Komuniteti Udhëmbarë"
-                        else -> "OpenStreetMap"
-                    }
-                    parsed.add(
-                        Station(
-                            id,
-                            t.optString("name", t.optString("operator", "Stacion karikimi")),
-                            Geo.Point(lat, lon),
-                            "${t.optString("addr:street")} ${t.optString("addr:city")}".trim(),
-                            labels.joinToString(" / "),
-                            maxP,
-                            t.optString("charge", ""),
-                            t.optString("operator", t.optString("brand", "I panjohur")),
-                            t.optString("opening_hours", ""),
-                            src,
-                            el.optString("sourceUpdatedAt", "i panjohur"),
-                            Geo.distance(anchor, Geo.Point(lat, lon)),
-                            0.0,
-                            false,
-                            maxDc,
-                            maxAc,
-                        )
-                    )
-                }
-                val _unused = opts
-                results.addAll(parsed)
-            }
-        }
-        return results
-    }
 
     private fun fetchMatrix(
         host: String,

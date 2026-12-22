@@ -163,7 +163,118 @@ class OcmLiveChargerSource(private val apiKey: String) : ChargerSource {
     }
 }
 
-/** Deduplicating multi-database aggregator combining Udhëmbarë Registry + Overpass + OCM Live. */
+/** Anonymous live Fines Charging Public API (Bulgaria): real-time plug availability. */
+class FinesLiveChargerSource : ChargerSource {
+    override val id = ChargerSourceId.FINES_LIVE
+
+    override fun fetch(box: DoubleArray, center: Geo.Point, line: List<Geo.Point>?, options: SearchOptions): List<Station> {
+        // Quick geographic check: Fines covers Bulgaria & nearby corridors (approx lat 41..44.5, lon 22..29)
+        if (box[2] < 41.0 || box[0] > 44.5 || box[3] < 22.0 || box[1] > 29.0) return emptyList()
+        return runCatching {
+            val geoRaw = RegistryClient.http("https://public.finescharging.com/v1/locations.geojson", AtomicLong())
+            val features = JSONObject(geoRaw).optJSONArray("features") ?: return@runCatching emptyList()
+            val liveMap = runCatching {
+                val liveRaw = RegistryClient.http("https://public.finescharging.com/v1/live.json", AtomicLong())
+                val locs = JSONObject(liveRaw).optJSONArray("locations") ?: JSONArray()
+                buildMap<String, JSONObject> {
+                    for (i in 0 until locs.length()) {
+                        val l = locs.optJSONObject(i) ?: continue
+                        put(l.optString("location_id"), l)
+                    }
+                }
+            }.getOrDefault(emptyMap())
+
+            buildList {
+                for (i in 0 until features.length()) {
+                    val f = features.optJSONObject(i) ?: continue
+                    val coords = f.optJSONObject("geometry")?.optJSONArray("coordinates") ?: continue
+                    if (coords.length() < 2) continue
+                    val lon = coords.optDouble(0)
+                    val lat = coords.optDouble(1)
+                    if (!lat.isFinite() || !lon.isFinite()) continue
+                    if (lat < box[0] || lat > box[2] || lon < box[1] || lon > box[3]) continue
+                    val p = f.optJSONObject("properties") ?: continue
+                    val id = f.optString("id").ifBlank { p.optString("id") }
+                    val pt = Geo.Point(lat, lon)
+                    val proj = if (line != null) Geo.project(pt, line) else null
+                    val dKm = proj?.offsetKm() ?: Geo.distance(center, pt)
+                    if (dKm > options.radiusKm()) continue
+
+                    val live = liveMap[id]
+                    var maxDc = 0.0
+                    var maxAc = 0.0
+                    var availCount = 0
+                    var totalCount = 0
+                    val conns = live?.optJSONArray("connectors")
+                    if (conns != null) {
+                        for (c in 0 until conns.length()) {
+                            val co = conns.optJSONObject(c) ?: continue
+                            val plug = co.optString("plug_type").lowercase(Locale.ROOT)
+                            val kw = co.optDouble("max_power_kw", 0.0).takeIf { it.isFinite() && it > 0 } ?: 0.0
+                            if (plug.contains("ccs") || plug.contains("combo")) maxDc = maxOf(maxDc, kw)
+                            else if (plug.contains("type")) maxAc = maxOf(maxAc, kw)
+                            totalCount++
+                            if (co.optString("status").equals("AVAILABLE", ignoreCase = true)) availCount++
+                        }
+                    } else {
+                        val fallbackKw = p.optDouble("max_power_kw", 0.0).takeIf { it.isFinite() && it > 0 } ?: 0.0
+                        val connObj = p.optJSONObject("connectors")
+                        if (connObj != null) {
+                            connObj.keys().forEach { k ->
+                                val lk = k.lowercase(Locale.ROOT)
+                                if (lk.contains("ccs") || lk.contains("combo")) maxDc = maxOf(maxDc, fallbackKw)
+                                else if (lk.contains("type")) maxAc = maxOf(maxAc, minOf(fallbackKw, 22.0))
+                            }
+                        }
+                    }
+                    val labels = buildList {
+                        if (maxDc > 0) add("CCS2")
+                        if (maxAc > 0) add("Type 2")
+                    }
+                    if (labels.isEmpty()) continue
+                    if (options.connector() == "CCS2" && maxDc <= 0) continue
+                    if (options.connector() == "Type 2" && maxAc <= 0) continue
+                    val maxP = maxOf(maxDc, maxAc)
+                    if (maxP < options.minPowerKw()) continue
+
+                    val priceObj = p.optJSONObject("price_range")
+                    val tariff = if (priceObj != null && priceObj.optString("currency") == "EUR") {
+                        val minP = priceObj.optDouble("min", Double.NaN)
+                        val maxPr = priceObj.optDouble("max", Double.NaN)
+                        if (minP.isFinite() && maxPr.isFinite()) {
+                            if (minP == maxPr) String.format(Locale.ROOT, "%.2f EUR/kWh", minP)
+                            else String.format(Locale.ROOT, "%.2f–%.2f EUR/kWh", minP, maxPr)
+                        } else ""
+                    } else ""
+
+                    val statusTag = if (totalCount > 0) "Live: $availCount/$totalCount të lira" else "Fines public API"
+                    add(
+                        Station(
+                            "fines/$id",
+                            p.optString("name", "Fines Charging"),
+                            pt,
+                            p.optString("address", ""),
+                            labels.joinToString(" / "),
+                            maxP,
+                            tariff,
+                            "Fines Charging",
+                            statusTag,
+                            "Fines Live API",
+                            "live",
+                            dKm,
+                            proj?.alongKm() ?: 0.0,
+                            line != null,
+                            maxDc,
+                            maxAc,
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+}
+
+/** Deduplicating multi-database aggregator combining Udhëmbarë Registry + Overpass + Fines Live + OCM Live. */
 class MultiSourceChargerClient(private val context: Context, private val store: AppStore) {
     data class FetchOutcome(val stations: List<Station>, val note: String, val sourcesUsed: List<String>)
 
@@ -193,17 +304,22 @@ class MultiSourceChargerClient(private val context: Context, private val store: 
             }
         }
 
+        // Live Fines Charging real-time plug availability (Bulgaria, no API key needed!)
+        if (ChargerSourceId.FINES_LIVE in enabled) {
+            val fines = FinesLiveChargerSource().fetch(box, center, line, options)
+            if (fines.isNotEmpty()) {
+                mergeDeduplicated(merged, fines, preferIncoming = true)
+                used.add("Fines Live")
+                note = if (note.isBlank()) "Fines Live API" else "$note + Fines Live"
+            }
+        }
+
         // Optional OCM Live enrichment (BYOK free key)
         val ocmKey = store.ocmApiKey()
         if (ChargerSourceId.OCM_LIVE in enabled && ocmKey.isNotBlank()) {
             val extra = OcmLiveChargerSource(ocmKey).fetch(box, center, line, options)
             if (extra.isNotEmpty()) {
-                for (incoming in extra) {
-                    val dup = merged.any {
-                        it.id() == incoming.id() || Geo.distance(it.point(), incoming.point()) < 0.035
-                    }
-                    if (!dup) merged.add(incoming)
-                }
+                mergeDeduplicated(merged, extra, preferIncoming = false)
                 used.add("OCM Live")
                 note = if (note.isBlank()) "OCM Live API" else "$note + OCM Live"
             }
@@ -215,5 +331,15 @@ class MultiSourceChargerClient(private val context: Context, private val store: 
             merged.sortedWith(compareBy<Station> { it.progressKm() }.thenBy { it.distanceKm() })
         }
         return FetchOutcome(sorted, note.ifBlank { "Asnjë burim nuk u përgjigj." }, used)
+    }
+
+    private fun mergeDeduplicated(target: MutableList<Station>, incomingList: List<Station>, preferIncoming: Boolean) {
+        for (incoming in incomingList) {
+            val idx = target.indexOfFirst {
+                it.id() == incoming.id() || Geo.distance(it.point(), incoming.point()) < 0.035
+            }
+            if (idx < 0) target.add(incoming)
+            else if (preferIncoming) target[idx] = incoming
+        }
     }
 }
