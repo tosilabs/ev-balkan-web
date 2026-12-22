@@ -79,7 +79,7 @@ fun UdhembareMapView(
     navMode: Boolean = false,
     navBearing: Double = 0.0,
     navZoom: Double = 16.5,
-    navTilt3d: Boolean = true,
+    navTilt3d: Boolean = false,
     followUser: Boolean = true,
     onStationSelected: (Station) -> Unit = {},
     onRouteOptionSelected: (Int) -> Unit = {},
@@ -442,10 +442,12 @@ fun UdhembareMapView(
         }
     }
 
-    LaunchedEffect(fitTick) {
+    LaunchedEffect(mapRef, fitTick) {
         val map = mapRef ?: return@LaunchedEffect
         if (fitTick > 0) {
-            val pts = (routeOptions.flatMap { it.navRoute.line }
+            val pts = (routeOptions.getOrNull(selectedRouteIndex)?.navRoute?.line
+                .orEmpty()
+                .ifEmpty { routeOptions.flatMap { it.navRoute.line } }
                 .ifEmpty { stations.map { it.point() } })
                 .map { LatLng(it.lat(), it.lon()) }
             if (pts.size >= 2) {
@@ -471,8 +473,8 @@ fun UdhembareMapView(
                 CameraUpdateFactory.newCameraPosition(
                     CameraPosition.Builder()
                         .target(LatLng(userLocation.lat(), userLocation.lon()))
-                        .zoom(navZoom)
-                        .bearing(navBearing)
+                        .zoom(if (navTilt3d) navZoom else (navZoom - 0.8).coerceAtLeast(11.5))
+                        .bearing(if (navTilt3d) navBearing else 0.0)
                         .tilt(if (navTilt3d) 52.0 else 0.0)
                         .build()
                 ),

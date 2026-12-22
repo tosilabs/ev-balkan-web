@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
                 if (state.navActive && navOpt != null) {
                     InAppNavigationScreen(
                         routeOption = navOpt,
+                        filteredStations = state.stations,
                         vehicle = state.vehicle,
                         isDark = isDark,
                         voiceEnabledInitial = state.voiceGuidance,

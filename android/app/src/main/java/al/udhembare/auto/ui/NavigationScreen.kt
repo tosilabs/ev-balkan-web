@@ -74,6 +74,7 @@ import java.util.Locale
 @Composable
 fun InAppNavigationScreen(
     routeOption: RouteOption,
+    filteredStations: List<Station> = routeOption.corridorStations,
     vehicle: VehicleProfile,
     isDark: Boolean,
     voiceEnabledInitial: Boolean,
@@ -89,8 +90,9 @@ fun InAppNavigationScreen(
     var speedMps by remember { mutableDoubleStateOf(0.0) }
     var headingDeg by remember { mutableStateOf<Double?>(null) }
     var progressKm by remember { mutableDoubleStateOf(0.0) }
-    var tilt3d by remember { mutableStateOf(true) }
-    var followUser by remember { mutableStateOf(true) }
+    var tilt3d by remember { mutableStateOf(false) }
+    var followUser by remember { mutableStateOf(false) }
+    var fitTick by remember { mutableIntStateOf(1) }
     var voiceEnabled by remember { mutableStateOf(voiceEnabledInitial) }
     var simulating by remember { mutableStateOf(false) }
     var simIndex by remember { mutableIntStateOf(0) }
@@ -204,8 +206,9 @@ fun InAppNavigationScreen(
         UdhembareMapView(
             center = currentPos,
             focusTick = 0,
+            fitTick = fitTick,
             isDark = isDark,
-            stations = routeOption.corridorStations,
+            stations = filteredStations,
             routeOptions = listOf(routeOption),
             selectedRouteIndex = 0,
             showElevationOverlay = false,
@@ -280,7 +283,14 @@ fun InAppNavigationScreen(
                     tint = if (voiceEnabled) Color.White else MaterialTheme.colorScheme.onSurface,
                 )
             }
-            NavCircleButton(onClick = { tilt3d = !tilt3d }, active = tilt3d) {
+            NavCircleButton(
+                onClick = {
+                    val next = !tilt3d
+                    tilt3d = next
+                    if (next) followUser = true else { followUser = false; fitTick += 1 }
+                },
+                active = tilt3d,
+            ) {
                 Text(if (tilt3d) "3D" else "2D", fontWeight = FontWeight.Bold, color = if (tilt3d) Color.White else MaterialTheme.colorScheme.onSurface, fontSize = 12.sp)
             }
             NavCircleButton(
