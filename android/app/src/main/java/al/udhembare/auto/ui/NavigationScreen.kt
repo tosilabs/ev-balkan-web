@@ -98,6 +98,7 @@ fun InAppNavigationScreen(
     var simIndex by remember { mutableIntStateOf(0) }
     var lastSpokenTurnKey by remember { mutableStateOf("") }
     var lastRerouteMs by remember { mutableStateOf(0L) }
+    var selectedStation by remember { mutableStateOf<Station?>(null) }
 
     // Android TextToSpeech (tries Albanian, falls back gracefully to default locale)
     val tts = remember {
@@ -219,7 +220,10 @@ fun InAppNavigationScreen(
             navZoom = camZoom,
             navTilt3d = tilt3d,
             followUser = followUser,
-            onStationSelected = onStationSelected,
+            onStationSelected = {
+                selectedStation = it
+                onStationSelected(it)
+            },
             onUserDragged = { followUser = false },
             modifier = Modifier.fillMaxSize(),
         )
@@ -314,6 +318,66 @@ fun InAppNavigationScreen(
             }
         }
 
+        // Floating selected charger popup card (when tapping any pin directly on the route!)
+        selectedStation?.let { st ->
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = 12.dp,
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 12.dp, vertical = 104.dp),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = st.name(),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = st.summary(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { selectedStation = null },
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Mbyll", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilledTonalButton(
+                            onClick = {
+                                runCatching { Navigation.phone(context, NavigationTarget.WAZE, st.point()) }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Waze") }
+                        FilledTonalButton(
+                            onClick = {
+                                runCatching { Navigation.phone(context, NavigationTarget.GOOGLE_MAPS, st.point()) }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Google Maps") }
+                    }
+                }
+            }
+        }
+
         // Bottom driver HUD bar
         Surface(
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
@@ -346,7 +410,7 @@ fun InAppNavigationScreen(
                             Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "${(speedMps * 3.6).toInt()} km/h · Mbërrin ~${estArrSoc.toInt()}% SoC",
+                                text = "${(speedMps * 3.6).toInt()} km/h · ~${estArrSoc.toInt()}% SoC · ⚡ ${filteredStations.size} karikues",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = socColor(estArrSoc, vehicle.minReservePercent),

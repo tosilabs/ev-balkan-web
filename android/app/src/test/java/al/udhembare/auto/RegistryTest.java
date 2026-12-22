@@ -25,4 +25,13 @@ public class RegistryTest {
   try{RegistryParser.validateTile(new JSONObject().put("builtAt","old").put("elements",new JSONArray()),"new");fail("Mixed snapshots must be rejected");}catch(IllegalArgumentException expected){}
  }
  @Test public void navigationUsesValidatedCoordinatesAndSeparatePackages(){Geo.Point p=new Geo.Point(42,21);assertTrue(NavigationTarget.WAZE.phoneUri(p).contains("navigate=yes"));assertTrue(NavigationTarget.GOOGLE_MAPS.phoneUri(p).startsWith("google.navigation:"));assertEquals("geo:0,0?q=42.0,21.0",NavigationTarget.WAZE.carUri(p));try{new SearchOptions(.1,0,"CCS2");fail();}catch(IllegalArgumentException expected){}}
+ @Test public void unspecifiedSocketFallbackRespectsStrictFilters()throws Exception{
+  JSONObject plain=new JSONObject().put("type","node").put("id","99").put("lat",41.32).put("lon",19.81).put("tags",new JSONObject().put("amenity","charging_station").put("operator","eMobility Albania"));
+  JSONArray arr=new JSONArray().put(plain);
+  List<Station> all=RegistryParser.parse(arr,new Geo.Point(41.32,19.81),null,SearchOptions.defaults());
+  assertEquals(1,all.size());
+  assertEquals("I paspecifikuar",all.get(0).connectors());
+  assertTrue(RegistryParser.parse(arr,new Geo.Point(41.32,19.81),null,new SearchOptions(10,0,"CCS2")).isEmpty());
+  assertTrue(RegistryParser.parse(arr,new Geo.Point(41.32,19.81),null,new SearchOptions(10,50,"Të dy")).isEmpty());
+ }
 }

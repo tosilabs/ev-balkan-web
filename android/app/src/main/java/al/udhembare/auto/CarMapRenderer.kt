@@ -316,13 +316,20 @@ class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
             )
         }
 
-        // EV Charger pins color-coded by speed tier
-        val stFeatures = stations.take(80).mapIndexed { i, st ->
+        // EV Charger pins color-coded by speed tier (evenly sampled across entire route)
+        val shownStations = if (stations.size <= 120) {
+            stations
+        } else {
+            val step = stations.size.toDouble() / 120.0
+            List(120) { i -> stations[(i * step).toInt().coerceIn(stations.indices)] }
+        }
+        val stFeatures = shownStations.mapIndexed { i, st ->
             val color = when {
                 st.power() >= 150.0 -> "#7C3AED"
                 st.power() >= 50.0 -> "#0758D6"
                 st.power() >= 22.0 -> "#10B981"
-                else -> "#F59E0B"
+                st.power() > 0.0 -> "#F59E0B"
+                else -> "#64748B"
             }
             Feature.fromGeometry(Point.fromLngLat(st.point().lon(), st.point().lat())).apply {
                 addStringProperty("color", color)
