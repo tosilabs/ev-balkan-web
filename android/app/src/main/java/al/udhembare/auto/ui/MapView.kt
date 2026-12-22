@@ -69,6 +69,7 @@ fun UdhembareMapView(
     stations: List<Station>,
     routeOptions: List<RouteOption>,
     selectedRouteIndex: Int,
+    hideUnselectedRoutes: Boolean = false,
     showElevationOverlay: Boolean,
     activeJourney: PlannedJourney?,
     weatherPins: List<RouteWeatherPoint> = emptyList(),
@@ -178,8 +179,8 @@ fun UdhembareMapView(
         val mainLine = selectedOption?.navRoute?.line ?: activeJourney?.line.orEmpty()
         val terrain = selectedOption?.terrain
 
-        // 1. Unselected alternative routes (clickable Google Maps style)
-        val altFeatures = buildList {
+        // 1. Unselected alternative routes (hidden once user picks one route!)
+        val altFeatures = if (hideUnselectedRoutes) emptyList() else buildList {
             routeOptions.forEachIndexed { idx, opt ->
                 if (idx != selectedRouteIndex && opt.navRoute.line.size >= 2) {
                     val coords = opt.navRoute.line.map { Point.fromLngLat(it.lon(), it.lat()) }
@@ -440,7 +441,7 @@ fun UdhembareMapView(
     }
 
     LaunchedEffect(
-        styleReady, stations, routeOptions, selectedRouteIndex, showElevationOverlay,
+        styleReady, stations, routeOptions, selectedRouteIndex, hideUnselectedRoutes, showElevationOverlay,
         activeJourney, weatherPins, showWeatherPins, radarTileUrl, radarOpacity,
         terrainCursorPoint, userLocation,
     ) {

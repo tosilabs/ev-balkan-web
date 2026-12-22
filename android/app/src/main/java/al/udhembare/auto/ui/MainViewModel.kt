@@ -3,18 +3,23 @@ package al.udhembare.auto.ui
 import al.udhembare.auto.DeviceLocation
 import al.udhembare.auto.Geo
 import al.udhembare.auto.NavigationTarget
+import al.udhembare.auto.RegistryClient
 import al.udhembare.auto.Repository
 import al.udhembare.auto.SearchOptions
 import al.udhembare.auto.Station
 import al.udhembare.auto.ev.AppStore
 import al.udhembare.auto.ev.ChargerSourceId
 import al.udhembare.auto.ev.EvRouteRepository
-import al.udhembare.auto.ev.NavRoute
+import al.udhembare.auto.ev.ObdBluetoothManager
+import al.udhembare.auto.ev.ObdProfile
+import al.udhembare.auto.ev.PairedObdDevice
 import al.udhembare.auto.ev.PlanMode
 import al.udhembare.auto.ev.PlannedJourney
 import al.udhembare.auto.ev.RadarData
 import al.udhembare.auto.ev.RouteOption
 import al.udhembare.auto.ev.RouteWeatherSummary
+import al.udhembare.auto.ev.TelemetrySnapshot
+import al.udhembare.auto.ev.TelemetrySource
 import al.udhembare.auto.ev.ThemeMode
 import al.udhembare.auto.ev.TripHistoryEntry
 import al.udhembare.auto.ev.VehicleProfile
@@ -22,6 +27,7 @@ import al.udhembare.auto.ev.WeatherService
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,24 +38,17 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
 
-/** Exact panel set mirroring dist/index.html & dist/interface.mjs. */
+/** Minimalist bottom-sheet set for the one-handed Udhëmbarë UI. */
 enum class MapPanel {
     NONE,
-    SEARCH,
-    RESULTS,
-    JOURNEY,
+    SETTINGS,
     WEATHER,
     TERRAIN,
     STATION,
-    MENU,
-    LAYERS,
-    VEHICLE,
-    SAVED,
-    HISTORY,
-    SOURCES,
+    RESULTS,
 }
 
-enum class SearchTab { NEAR, ROUTE, PLACE }
+enum class SearchTab { ROUTE, NEAR, PLACE }
 
 data class StationTravelInfo(
     val distanceKm: Double,
@@ -59,7 +58,6 @@ data class StationTravelInfo(
 
 data class MainUiState(
     val openPanel: MapPanel = MapPanel.NONE,
-    val drivingMode: Boolean = false,
     val navActive: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.LIGHT,
     val mapCenter: Geo.Point = AppStore.DEFAULT_SKOPJE,
@@ -67,15 +65,31 @@ data class MainUiState(
     val mapFocusTick: Int = 0,
     val fitTick: Int = 0,
     val zoomDeltaTick: Pair<Int, Int> = 0 to 0,
-    val pickTarget: String? = null, // "origin" | "destination" | "place" | "travel"
-    // Search & filters (matching dist/index.html #search-dialog)
-    val searchTab: SearchTab = SearchTab.NEAR,
+    val pickTarget: String? = null, // "origin" | "destination" | "place"
+    // Primary 3 modes (Route FIRST by default!)
+    val searchTab: SearchTab = SearchTab.ROUTE,
+    // Persistent preferences (edited ONLY inside Settings!)
     val options: SearchOptions = SearchOptions.defaults(),
     val open24Only: Boolean = false,
     val activeOnly: Boolean = false,
-    val routeOrder: String = "progress", // progress | near | offset
     val navigationTarget: NavigationTarget = NavigationTarget.WAZE,
     val vehicle: VehicleProfile = VehicleProfile.PRESETS.first(),
+    val elevationOverlay: Boolean = true,
+    val voiceGuidance: Boolean = true,
+    val enabledSources: Set<ChargerSourceId> = setOf(ChargerSourceId.REGISTRY, ChargerSourceId.OVERPASS, ChargerSourceId.FINES_LIVE),
+    val ocmApiKey: String = "",
+    // Live Vehicle Telemetry (Audi e-tron-style adaptive planner + OBD-II BT)
+    val obdProfile: ObdProfile = ObdProfile.AUDI_VW_MEB,
+    val obdDeviceAddress: String = "",
+    val pairedObdDevices: List<PairedObdDevice> = emptyList(),
+    val obdConnecting: Boolean = false,
+    val telemetry: TelemetrySnapshot = TelemetrySnapshot(
+        socPercent = 80.0,
+        liveConsumptionKwhPer100Km = 22.8,
+        source = TelemetrySource.ESTIMATED,
+        statusText = "Pa lidhje OBD-II",
+    ),
+    // Route inputs
     val originText: String = "",
     val originPoint: Geo.Point? = null,
     val destinationText: String = "",
@@ -83,16 +97,17 @@ data class MainUiState(
     val originSuggestions: List<Repository.Place> = emptyList(),
     val destSuggestions: List<Repository.Place> = emptyList(),
     val planMode: PlanMode = PlanMode.TIME,
-    val corridorKm: Double = 10.0,
-    val routeSheetMinimized: Boolean = false,
-    // Results & routes
-    val stations: List<Station> = emptyList(),
-    val stationNote: String = "",
+    // Route results flow: alternatives -> pick (hides others!) -> commit ("Gjej karikuesit")
     val routeOptions: List<RouteOption> = emptyList(),
     val selectedRouteIndex: Int = 0,
+    val routePicked: Boolean = false,
+    val routeCommitted: Boolean = false,
     val activeJourney: PlannedJourney? = null,
     val excludedStopIds: Set<String> = emptySet(),
-    // Weather & RainViewer radar (matching #weather-panel)
+    // Displayed chargers matching persistent Settings filters
+    val stations: List<Station> = emptyList(),
+    val stationNote: String = "",
+    // Weather, road alerts & RainViewer radar
     val weather: RouteWeatherSummary? = null,
     val weatherLoading: Boolean = false,
     val weatherArrivalMode: Boolean = true,
@@ -103,42 +118,46 @@ data class MainUiState(
     val radarFrameIndex: Int = 0,
     val radarOpacity: Float = 0.65f,
     val radarPlaying: Boolean = false,
-    val radarStatus: String = "Aktivizo për pamjet e fundit RainViewer.",
-    // Elevation & interactive scrubber (#terrain-panel)
-    val elevationOverlay: Boolean = true,
+    val radarStatus: String = "Aktivizo për pamjet e radarit RainViewer.",
+    // Elevation cursor
     val terrainCursorIndex: Int = 0,
-    // Station detail travel time (#station-panel)
+    // Selected station card
     val selectedStation: Station? = null,
     val stationTravel: StationTravelInfo? = null,
     val stationTravelLoading: Boolean = false,
-    // Multi-source charger databases
-    val enabledSources: Set<ChargerSourceId> = setOf(ChargerSourceId.REGISTRY, ChargerSourceId.OVERPASS, ChargerSourceId.FINES_LIVE),
-    val ocmApiKey: String = "",
-    // Voice guidance
-    val voiceGuidance: Boolean = true,
-    // Saved & history
+    // Favorites & history
     val favorites: List<Station> = emptyList(),
     val favoriteIds: Set<String> = emptySet(),
     val history: List<TripHistoryEntry> = emptyList(),
+    // Status
     val loading: Boolean = false,
     val locating: Boolean = false,
-    val statusText: String = "Duke përgatitur hartën…",
+    val statusText: String = "",
     val statusIsError: Boolean = false,
     val snackMessage: String? = null,
 ) {
     val selectedRouteOption: RouteOption? get() = routeOptions.getOrNull(selectedRouteIndex)
+    val hideUnselectedRoutes: Boolean get() = routePicked || routeCommitted
     val currentRadarTileUrl: String?
         get() = if (radarEnabled) radarData?.tileUrl(radarFrameIndex) else null
     val terrainCursorPoint: Geo.Point?
         get() = if (openPanel == MapPanel.TERRAIN) {
             selectedRouteOption?.terrain?.points?.getOrNull(terrainCursorIndex)?.point
         } else null
+
+    fun filteredCountFor(opt: RouteOption): Int = opt.corridorStations.count { st ->
+        if (!options.matches(st)) return@count false
+        if (open24Only && !st.hours().contains("24/7")) return@count false
+        if (activeOnly && !st.hours().contains("Live:", ignoreCase = true)) return@count false
+        true
+    }
 }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val store = AppStore(app)
     private val baseRepo = Repository(app)
     private val routeRepo = EvRouteRepository(app)
+    private val obd = ObdBluetoothManager(app)
 
     private var cancelLocation: Runnable = Runnable {}
     private var originSearchJob: Job? = null
@@ -147,14 +166,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var weatherJob: Job? = null
     private var radarPlayJob: Job? = null
     private var travelJob: Job? = null
+    private var obdJob: Job? = null
+
+    private val initialVehicle = store.vehicleProfile()
 
     private val _state = MutableStateFlow(
         MainUiState(
             themeMode = store.themeMode(),
             mapCenter = store.lastCenter(),
             options = baseRepo.options(),
+            open24Only = store.open24Only(),
+            activeOnly = store.activeOnly(),
             navigationTarget = baseRepo.navigation(),
-            vehicle = store.vehicleProfile(),
+            vehicle = initialVehicle,
+            obdProfile = store.obdProfile(),
+            obdDeviceAddress = store.obdDeviceAddress(),
+            telemetry = TelemetrySnapshot(
+                socPercent = initialVehicle.socPercent,
+                liveConsumptionKwhPer100Km = initialVehicle.consumptionKwhPer100Km,
+                source = TelemetrySource.ESTIMATED,
+                statusText = "Pa lidhje OBD-II",
+            ),
             activeJourney = store.activeJourney(),
             originText = store.activeJourney()?.originLabel.orEmpty(),
             originPoint = store.activeJourney()?.origin,
@@ -172,14 +204,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
     init {
-        // Non-blocking startup: load nearby stations AND local weather immediately!
-        loadNearby(store.lastCenter(), focusMap = false)
+        // Load local weather quietly without cluttering map startup; chargers load on search or mode switch
         loadWeatherFor(null, store.lastCenter(), null)
     }
 
-    // ---------- Panel & Navigation state ----------
+    // ---------- Panels & Modes ----------
     fun openPanel(panel: MapPanel) {
         if (panel != MapPanel.WEATHER) stopRadarPlay()
+        if (panel == MapPanel.SETTINGS) refreshPairedObdDevices()
         _state.update { it.copy(openPanel = panel, originSuggestions = emptyList(), destSuggestions = emptyList()) }
     }
 
@@ -188,52 +220,51 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(openPanel = MapPanel.NONE, selectedStation = null) }
     }
 
-    fun setDrivingMode(enabled: Boolean) {
-        _state.update { it.copy(drivingMode = enabled, openPanel = MapPanel.NONE) }
+    fun setSearchTab(tab: SearchTab) {
+        _state.update {
+            it.copy(
+                searchTab = tab,
+                openPanel = MapPanel.NONE,
+                originSuggestions = emptyList(),
+                destSuggestions = emptyList(),
+            )
+        }
+        if (tab == SearchTab.NEAR) {
+            requestCurrentLocation(focusAndSearch = true)
+        }
     }
 
     fun startInAppNavigation() {
         val opt = _state.value.selectedRouteOption
         if (opt == null) {
-            _state.update { it.copy(snackMessage = "Krijo një itinerar fillimisht.") }
+            _state.update { it.copy(snackMessage = "Zgjidh një rrugë fillimisht.") }
             return
         }
         store.saveActiveJourney(opt.journey)
-        _state.update { it.copy(navActive = true, drivingMode = false, openPanel = MapPanel.NONE) }
+        _state.update { it.copy(navActive = true, routePicked = true, routeCommitted = true, openPanel = MapPanel.NONE) }
     }
 
     fun stopInAppNavigation() {
         _state.update { it.copy(navActive = false) }
     }
 
-    fun clearSnack() {
-        _state.update { it.copy(snackMessage = null) }
-    }
-
-    fun fitFullView() {
-        _state.update { it.copy(fitTick = it.fitTick + 1) }
-    }
-
-    fun zoomBy(delta: Int) {
-        _state.update { it.copy(zoomDeltaTick = (it.zoomDeltaTick.first + 1) to delta) }
-    }
+    fun clearSnack() { _state.update { it.copy(snackMessage = null) } }
+    fun fitFullView() { _state.update { it.copy(fitTick = it.fitTick + 1) } }
+    fun zoomBy(delta: Int) { _state.update { it.copy(zoomDeltaTick = (it.zoomDeltaTick.first + 1) to delta) } }
 
     fun startPickOnMap(target: String) {
         _state.update { it.copy(pickTarget = target, openPanel = MapPanel.NONE) }
     }
 
-    fun cancelPickOnMap() {
-        _state.update { it.copy(pickTarget = null) }
-    }
+    fun cancelPickOnMap() { _state.update { it.copy(pickTarget = null) } }
 
     fun onMapPicked(point: Geo.Point) {
         val target = _state.value.pickTarget ?: return
         val label = String.format(java.util.Locale.ROOT, "%.5f, %.5f", point.lat(), point.lon())
         _state.update { it.copy(pickTarget = null) }
         when (target) {
-            "origin" -> _state.update { it.copy(originText = label, originPoint = point, searchTab = SearchTab.ROUTE, openPanel = MapPanel.SEARCH) }
-            "destination" -> _state.update { it.copy(destinationText = label, destinationPoint = point, searchTab = SearchTab.ROUTE, openPanel = MapPanel.SEARCH) }
-            "travel" -> _state.value.selectedStation?.let { calculateStationTravel(it, point, "Nisja manuale") }
+            "origin" -> _state.update { it.copy(originText = label, originPoint = point, searchTab = SearchTab.ROUTE) }
+            "destination" -> _state.update { it.copy(destinationText = label, destinationPoint = point, searchTab = SearchTab.ROUTE) }
             else -> {
                 _state.update { it.copy(destinationText = label, destinationPoint = point, searchTab = SearchTab.PLACE) }
                 loadNearby(point, focusMap = true)
@@ -241,35 +272,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setRouteSheetMinimized(min: Boolean) {
-        _state.update { it.copy(routeSheetMinimized = min) }
-    }
-
-    // ---------- Search & Filters ----------
-    fun setSearchTab(tab: SearchTab) {
-        _state.update { it.copy(searchTab = tab) }
-    }
-
-    fun setOpen24Only(v: Boolean) {
-        _state.update { s ->
-            val next = s.copy(open24Only = v)
-            val sel = s.selectedRouteOption ?: return@update next
-            next.copy(stations = filterStations(sel.corridorStations, s.options, v, s.activeOnly))
-        }
-    }
-
-    fun setActiveOnly(v: Boolean) {
-        _state.update { s ->
-            val next = s.copy(activeOnly = v)
-            val sel = s.selectedRouteOption ?: return@update next
-            next.copy(stations = filterStations(sel.corridorStations, s.options, s.open24Only, v))
-        }
-    }
-
-    fun setRouteOrder(order: String) {
-        _state.update { it.copy(routeOrder = order) }
-    }
-
+    // ---------- Persistent Filters (Settings ONLY!) ----------
     fun updateFilters(options: SearchOptions) {
         baseRepo.saveOptions(options, _state.value.navigationTarget)
         _state.update { s ->
@@ -281,10 +284,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             s.copy(
                 options = options,
-                corridorKm = options.radiusKm().coerceIn(0.3, 100.0),
                 stations = filtered,
-                statusText = if (sel != null) "${s.routeOptions.size} rrugë · ${filtered.size} karikues" else s.statusText,
+                statusText = if (sel != null) "${filtered.size} karikues në rrugë" else s.statusText,
             )
+        }
+        if (_state.value.selectedRouteOption == null && _state.value.searchTab != SearchTab.ROUTE) {
+            loadNearby(_state.value.mapCenter, focusMap = false)
+        }
+    }
+
+    fun setOpen24Only(v: Boolean) {
+        store.saveOpen24Only(v)
+        _state.update { s ->
+            val sel = s.selectedRouteOption
+            val filtered = if (sel != null) filterStations(sel.corridorStations, s.options, v, s.activeOnly) else s.stations
+            s.copy(open24Only = v, stations = filtered)
+        }
+    }
+
+    fun setActiveOnly(v: Boolean) {
+        store.saveActiveOnly(v)
+        _state.update { s ->
+            val sel = s.selectedRouteOption
+            val filtered = if (sel != null) filterStations(sel.corridorStations, s.options, s.open24Only, v) else s.stations
+            s.copy(activeOnly = v, stations = filtered)
         }
     }
 
@@ -300,47 +323,103 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         true
     }
 
-    fun runSearchFromDialog() {
-        val s = _state.value
-        when (s.searchTab) {
-            SearchTab.NEAR -> {
-                openPanel(MapPanel.NONE)
-                loadNearby(s.userLocation ?: s.mapCenter, focusMap = true)
+    // ---------- Vehicle Telemetry & OBD-II Bluetooth ----------
+    fun refreshPairedObdDevices() {
+        _state.update { it.copy(pairedObdDevices = obd.pairedDevices()) }
+    }
+
+    fun setObdProfile(profile: ObdProfile) {
+        store.saveObdProfile(profile)
+        _state.update { it.copy(obdProfile = profile) }
+    }
+
+    fun connectObd(address: String) {
+        store.saveObdDeviceAddress(address)
+        obdJob?.cancel()
+        _state.update {
+            it.copy(
+                obdDeviceAddress = address,
+                obdConnecting = true,
+                telemetry = it.telemetry.copy(statusText = "Duke u lidhur me OBD-II…"),
+            )
+        }
+        obdJob = viewModelScope.launch {
+            obd.connectAndPoll(
+                address = address,
+                profile = _state.value.obdProfile,
+                fallbackSoc = _state.value.telemetry.socPercent,
+                fallbackCons = _state.value.telemetry.liveConsumptionKwhPer100Km,
+            ) { snap ->
+                val v = _state.value.vehicle.copy(
+                    socPercent = snap.socPercent,
+                    consumptionKwhPer100Km = snap.liveConsumptionKwhPer100Km,
+                ).validated()
+                store.saveVehicleProfile(v)
+                _state.update { it.copy(obdConnecting = false, vehicle = v, telemetry = snap) }
             }
-            SearchTab.PLACE -> {
-                val q = s.destinationText.trim()
-                if (q.isEmpty()) {
-                    _state.update { it.copy(snackMessage = "Shkruaj qytetin ose adresën.") }
-                    return
-                }
-                viewModelScope.launch {
-                    runCatching {
-                        val p = s.destinationPoint ?: routeRepo.resolvePlace(q).point()
-                        openPanel(MapPanel.NONE)
-                        loadNearby(p, focusMap = true)
-                        loadWeatherFor(null, p, null)
-                    }.onFailure { e ->
-                        _state.update { it.copy(snackMessage = e.message ?: "Vendi nuk u gjet.") }
-                    }
-                }
-            }
-            SearchTab.ROUTE -> planJourney()
         }
     }
 
+    fun disconnectObd() {
+        obdJob?.cancel()
+        obd.disconnect()
+        _state.update {
+            it.copy(
+                obdConnecting = false,
+                telemetry = it.telemetry.copy(
+                    source = TelemetrySource.ESTIMATED,
+                    connectedDeviceName = null,
+                    statusText = "OBD-II u shkëput",
+                ),
+            )
+        }
+    }
+
+    fun updateLiveSoc(soc: Double) {
+        val clamped = soc.coerceIn(0.0, 100.0)
+        val v = _state.value.vehicle.copy(socPercent = clamped).validated()
+        store.saveVehicleProfile(v)
+        _state.update {
+            it.copy(
+                vehicle = v,
+                telemetry = it.telemetry.copy(
+                    socPercent = clamped,
+                    source = if (it.telemetry.source == TelemetrySource.OBD_BT) TelemetrySource.OBD_BT else TelemetrySource.MANUAL,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    fun updateLiveConsumption(cons: Double) {
+        val clamped = cons.coerceIn(6.0, 60.0)
+        val v = _state.value.vehicle.copy(consumptionKwhPer100Km = clamped).validated()
+        store.saveVehicleProfile(v)
+        _state.update {
+            it.copy(
+                vehicle = v,
+                telemetry = it.telemetry.copy(
+                    liveConsumptionKwhPer100Km = clamped,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    // ---------- Place / Route Text Autocomplete ----------
     fun updateOriginText(text: String) {
         _state.update { it.copy(originText = text, originPoint = null, excludedStopIds = emptySet()) }
         originSearchJob?.cancel()
         if (text.isBlank()) { _state.update { it.copy(originSuggestions = emptyList()) }; return }
         originSearchJob = viewModelScope.launch {
-            delay(200)
+            delay(180)
             _state.update { it.copy(originSuggestions = routeRepo.searchPlaces(text)) }
         }
     }
 
     fun pickOrigin(place: Repository.Place) {
         originSearchJob?.cancel()
-        _state.update { it.copy(originText = place.label(), originPoint = place.point(), originSuggestions = emptyList(), excludedStopIds = emptySet()) }
+        _state.update { it.copy(originText = place.label(), originPoint = place.point(), originSuggestions = emptyList()) }
     }
 
     fun updateDestinationText(text: String) {
@@ -348,14 +427,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         destSearchJob?.cancel()
         if (text.isBlank()) { _state.update { it.copy(destSuggestions = emptyList()) }; return }
         destSearchJob = viewModelScope.launch {
-            delay(200)
+            delay(180)
             _state.update { it.copy(destSuggestions = routeRepo.searchPlaces(text)) }
         }
     }
 
     fun pickDestination(place: Repository.Place) {
         destSearchJob?.cancel()
-        _state.update { it.copy(destinationText = place.label(), destinationPoint = place.point(), destSuggestions = emptyList(), excludedStopIds = emptySet()) }
+        _state.update { it.copy(destinationText = place.label(), destinationPoint = place.point(), destSuggestions = emptyList()) }
     }
 
     fun swapEndpoints() {
@@ -368,26 +447,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---------- Route Alternatives & EV Planning ----------
+    // ---------- Route Flow: Alternatives -> Pick (Hide Others) -> Commit ("Gjej karikuesit") ----------
     fun setPlanMode(mode: PlanMode) {
         _state.update { it.copy(planMode = mode) }
         if (_state.value.destinationText.isNotBlank() && _state.value.routeOptions.isNotEmpty()) planJourney()
     }
 
-    fun selectRouteOption(index: Int) {
+    /** User picks one alternative route -> hides all unselected routes immediately! */
+    fun pickRouteOption(index: Int) {
         val opt = _state.value.routeOptions.getOrNull(index) ?: return
         store.saveActiveJourney(opt.journey)
         _state.update { s ->
             val filtered = filterStations(opt.corridorStations, s.options, s.open24Only, s.activeOnly)
             s.copy(
                 selectedRouteIndex = index,
+                routePicked = true,
                 activeJourney = opt.journey,
                 stations = filtered,
                 weather = opt.weather,
                 terrainCursorIndex = 0,
-                statusText = "${s.routeOptions.size} rrugë · ${filtered.size} karikues",
+                statusText = "${opt.label} · ${filtered.size} karikues",
             )
         }
+    }
+
+    /** User clicks "Gjej karikuesit" -> shows completed map with elevation-colored route + all filtered chargers! */
+    fun commitSelectedRoute() {
+        val opt = _state.value.selectedRouteOption ?: return
+        _state.update { s ->
+            val filtered = filterStations(opt.corridorStations, s.options, s.open24Only, s.activeOnly)
+            s.copy(
+                routePicked = true,
+                routeCommitted = true,
+                stations = filtered,
+                weather = opt.weather,
+                fitTick = s.fitTick + 1,
+                statusText = "${filtered.size} karikues në rrugë",
+            )
+        }
+    }
+
+    fun reopenRouteSelection() {
+        _state.update { it.copy(routeCommitted = false, routePicked = false, fitTick = it.fitTick + 1) }
     }
 
     fun clearActiveRoute() {
@@ -396,18 +497,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 routeOptions = emptyList(),
                 selectedRouteIndex = 0,
+                routePicked = false,
+                routeCommitted = false,
                 activeJourney = null,
                 excludedStopIds = emptySet(),
-                routeSheetMinimized = false,
-                statusText = "${it.stations.size} karikues",
+                stations = emptyList(),
+                statusText = "",
             )
         }
         loadWeatherFor(null, _state.value.mapCenter, null)
-    }
-
-    fun excludeStopAndReplan(stationId: String) {
-        _state.update { it.copy(excludedStopIds = it.excludedStopIds + stationId) }
-        planJourney()
     }
 
     fun planJourney() {
@@ -423,7 +521,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(
                     loading = true,
                     openPanel = MapPanel.NONE,
-                    statusText = "Duke llogaritur rrugët, lartësinë dhe motin…",
+                    routePicked = false,
+                    routeCommitted = false,
+                    statusText = "Duke gjetur alternativat…",
                     statusIsError = false,
                     originSuggestions = emptyList(),
                     destSuggestions = emptyList(),
@@ -432,7 +532,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val originPlace = current.originPoint?.let { Repository.Place(current.originText.ifBlank { "Nisja ime" }, it) }
                     ?: if (current.originText.isNotBlank()) routeRepo.resolvePlace(current.originText)
-                    else Repository.Place("Vendndodhja ime", current.userLocation ?: current.mapCenter)
+                    else Repository.Place("Pozicioni im", current.userLocation ?: current.mapCenter)
                 val destPlace = current.destinationPoint?.let { Repository.Place(destQuery, it) }
                     ?: routeRepo.resolvePlace(destQuery)
 
@@ -441,8 +541,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     destinationLabel = destPlace.label(),
                     origin = originPlace.point(),
                     destination = destPlace.point(),
-                    profile = current.vehicle,
-                    corridorKm = current.corridorKm.coerceIn(0.3, 40.0),
+                    profile = current.vehicle.copy(
+                        socPercent = current.telemetry.socPercent,
+                        consumptionKwhPer100Km = current.telemetry.liveConsumptionKwhPer100Km,
+                    ),
+                    corridorKm = current.options.radiusKm().coerceIn(0.5, 40.0),
                     mode = current.planMode,
                     excludedStationIds = current.excludedStopIds,
                 )
@@ -467,14 +570,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         destinationPoint = destPlace.point(),
                         routeOptions = alt.options,
                         selectedRouteIndex = 0,
+                        routePicked = false,
+                        routeCommitted = false,
                         activeJourney = first.journey,
                         stations = filtered,
                         stationNote = alt.note,
                         weather = first.weather,
                         terrainCursorIndex = 0,
-                        routeSheetMinimized = false,
                         history = store.history(),
-                        statusText = "${alt.options.size} rrugë · ${filtered.size} karikues",
+                        statusText = "${alt.options.size} alternativa · zgjidh njërën",
                         statusIsError = false,
                     )
                 }
@@ -482,11 +586,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update {
                     it.copy(
                         loading = false,
-                        statusText = e.message ?: "Itinerari nuk u llogarit.",
+                        statusText = e.message ?: "Rruga nuk u llogarit.",
                         statusIsError = true,
-                        snackMessage = e.message ?: "Itinerari nuk u llogarit.",
+                        snackMessage = e.message ?: "Rruga nuk u llogarit.",
                     )
                 }
+            }
+        }
+    }
+
+    fun searchPlaceChargers() {
+        val q = _state.value.destinationText.trim()
+        if (q.isEmpty()) {
+            _state.update { it.copy(snackMessage = "Shkruaj qytetin ose adresën.") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                val p = _state.value.destinationPoint ?: routeRepo.resolvePlace(q).point()
+                _state.update { it.copy(destSuggestions = emptyList(), routeOptions = emptyList(), routePicked = false, routeCommitted = false, activeJourney = null) }
+                loadNearby(p, focusMap = true)
+                loadWeatherFor(null, p, null)
+            }.onFailure { e ->
+                _state.update { it.copy(snackMessage = e.message ?: "Vendi nuk u gjet.") }
             }
         }
     }
@@ -500,7 +622,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val opts = s.routeOptions.toMutableList()
                     val sel = opts.getOrNull(s.selectedRouteIndex) ?: return@update s
                     opts[s.selectedRouteIndex] = sel.copy(navRoute = nav)
-                    s.copy(routeOptions = opts, snackMessage = "Itinerari u rillogarit.")
+                    s.copy(routeOptions = opts, snackMessage = "Rruga u rillogarit.")
                 }
             }
         }
@@ -522,11 +644,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             try {
                 val res = routeRepo.searchNearby(center, opts)
-                val list = res.stations().filter { st ->
-                    if (_state.value.open24Only && !st.hours().contains("24/7")) return@filter false
-                    if (_state.value.activeOnly && !st.hours().contains("Live:", ignoreCase = true)) return@filter false
-                    true
-                }
+                val list = filterStations(res.stations(), opts, _state.value.open24Only, _state.value.activeOnly)
                 _state.update {
                     it.copy(
                         loading = false,
@@ -548,7 +666,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ---------- Weather & RainViewer Radar ----------
+    // ---------- Weather, Alerts & RainViewer Radar ----------
     fun loadWeatherFor(line: List<Geo.Point>?, center: Geo.Point, durationMin: Double?, arrivalMode: Boolean = _state.value.weatherArrivalMode) {
         weatherJob?.cancel()
         weatherJob = viewModelScope.launch {
@@ -570,20 +688,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         loadWeatherFor(opt?.navRoute?.line, _state.value.mapCenter, opt?.navRoute?.durationSeconds?.div(60.0), arrival)
     }
 
-    fun setShowWeatherPins(show: Boolean) {
-        _state.update { it.copy(showWeatherPins = show) }
-    }
-
     fun pickWeatherPoint(index: Int) {
         val p = _state.value.weather?.points?.getOrNull(index) ?: return
-        _state.update {
-            it.copy(
-                openPanel = MapPanel.WEATHER,
-                selectedWeatherIndex = index,
-                mapCenter = p.point,
-                mapFocusTick = it.mapFocusTick + 1,
-            )
-        }
+        _state.update { it.copy(openPanel = MapPanel.WEATHER, selectedWeatherIndex = index, mapCenter = p.point, mapFocusTick = it.mapFocusTick + 1) }
     }
 
     fun toggleRadar(enabled: Boolean) {
@@ -597,16 +704,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun enableRadar(force: Boolean) {
         viewModelScope.launch {
-            _state.update { it.copy(radarEnabled = true, radarStatus = "Duke marrë pamjet e radarit…") }
+            _state.update { it.copy(radarEnabled = true, radarStatus = "Duke marrë radar RainViewer…") }
             val data = if (!force && _state.value.radarData != null) _state.value.radarData else WeatherService.fetchRainViewerRadar()
             if (data == null) {
-                _state.update { it.copy(radarEnabled = false, radarStatus = "Radari nuk u ngarkua. Kontrollo internetin.") }
+                _state.update { it.copy(radarEnabled = false, radarStatus = "Radari nuk u ngarkua.") }
             } else {
                 _state.update {
                     it.copy(
                         radarData = data,
                         radarFrameIndex = data.frames.lastIndex,
-                        radarStatus = if (data.stale) "Pamje të fundit (të vjetra)" else "Pamje të fundit RainViewer",
+                        radarStatus = if (data.stale) "Pamje të vjetra" else "RainViewer live",
                     )
                 }
             }
@@ -618,40 +725,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(radarFrameIndex = index.coerceIn(0, max)) }
     }
 
-    fun setRadarOpacity(opacity: Float) {
-        _state.update { it.copy(radarOpacity = opacity.coerceIn(0.2f, 0.9f)) }
-    }
-
     fun toggleRadarPlay() {
         if (_state.value.radarPlaying) { stopRadarPlay(); return }
         val count = _state.value.radarData?.frames?.size ?: 0
         if (count < 2) return
         _state.update { it.copy(radarPlaying = true) }
         radarPlayJob = viewModelScope.launch {
-            while (true) {
-                delay(750)
-                _state.update { s -> s.copy(radarFrameIndex = (s.radarFrameIndex + 1) % count) }
-            }
+            while (true) { delay(750); _state.update { s -> s.copy(radarFrameIndex = (s.radarFrameIndex + 1) % count) } }
         }
     }
 
     private fun stopRadarPlay() {
-        radarPlayJob?.cancel()
-        radarPlayJob = null
+        radarPlayJob?.cancel(); radarPlayJob = null
         _state.update { it.copy(radarPlaying = false) }
     }
 
-    // ---------- Elevation Scrubber ----------
+    // ---------- Elevation ----------
     fun setElevationOverlay(enabled: Boolean) {
         store.saveElevationOverlayEnabled(enabled)
         _state.update { it.copy(elevationOverlay = enabled) }
     }
 
-    fun setTerrainCursorIndex(index: Int) {
-        _state.update { it.copy(terrainCursorIndex = index) }
-    }
+    fun setTerrainCursorIndex(index: Int) { _state.update { it.copy(terrainCursorIndex = index) } }
 
-    // ---------- Station Detail + Real OSRM Drive Time ----------
+    // ---------- Station Detail + Direct OSRM Drive Time ----------
     fun openStation(station: Station?) {
         if (station == null) {
             travelJob?.cancel()
@@ -660,16 +757,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         _state.update { it.copy(selectedStation = station, openPanel = MapPanel.STATION, stationTravel = null) }
         val origin = _state.value.userLocation ?: _state.value.mapCenter
-        calculateStationTravel(station, origin, if (_state.value.userLocation != null) "Nga vendndodhja ime" else "Nga qendra e hartës")
+        calculateStationTravel(station, origin, if (_state.value.userLocation != null) "Nga vendndodhja ime" else "Nga harta")
     }
 
     fun calculateStationTravel(station: Station, origin: Geo.Point, label: String) {
         travelJob?.cancel()
-        travelJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        travelJob = viewModelScope.launch(Dispatchers.IO) {
             _state.update { it.copy(stationTravelLoading = true) }
             val info = runCatching {
                 val url = "https://router.project-osrm.org/route/v1/driving/${origin.lon()},${origin.lat()};${station.point().lon()},${station.point().lat()}?overview=false"
-                val raw = al.udhembare.auto.RegistryClient.http(url, AtomicLong())
+                val raw = RegistryClient.http(url, AtomicLong())
                 val r = JSONObject(raw).getJSONArray("routes").getJSONObject(0)
                 StationTravelInfo(r.getDouble("distance") / 1000.0, r.getDouble("duration") / 60.0, label)
             }.getOrNull()
@@ -677,17 +774,76 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun navigateDirectlyToStation(station: Station) {
+        val origin = _state.value.userLocation ?: _state.value.mapCenter
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, openPanel = MapPanel.NONE, statusText = "Duke hapur rrugën drejt ${station.name()}…") }
+            runCatching {
+                val nav = routeRepo.fetchDirectNavRoute(origin, station.point())
+                val j = PlannedJourney(
+                    originLabel = "Pozicioni im",
+                    destinationLabel = station.name(),
+                    origin = origin,
+                    destination = station.point(),
+                    startSoc = _state.value.telemetry.socPercent,
+                    arrivalSoc = (_state.value.telemetry.socPercent - nav.totalKm * _state.value.telemetry.liveConsumptionKwhPer100Km / _state.value.vehicle.usableKwh).coerceAtLeast(0.0),
+                    totalMinutes = nav.durationSeconds / 60.0,
+                    totalChargeMinutes = 0.0,
+                    totalDistanceKm = nav.totalKm,
+                    totalEnergyUsedKwh = nav.totalKm * _state.value.telemetry.liveConsumptionKwhPer100Km / 100.0,
+                    totalGridEnergyKwh = 0.0,
+                    totalCost = null,
+                    stops = emptyList(),
+                    legs = emptyList(),
+                    mode = PlanMode.TIME,
+                    vehicleName = _state.value.vehicle.name,
+                    analyzedCandidates = 1,
+                    line = nav.line,
+                    matrixEstimated = false,
+                )
+                val opt = RouteOption("direct-${station.id()}", station.name(), nav.summary, nav, j, null, null, listOf(station), "Navigim direkt", false)
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        routeOptions = listOf(opt),
+                        selectedRouteIndex = 0,
+                        routePicked = true,
+                        routeCommitted = true,
+                        activeJourney = j,
+                        stations = listOf(station),
+                        navActive = true,
+                        selectedStation = null,
+                    )
+                }
+            }.onFailure { e ->
+                _state.update { it.copy(loading = false, snackMessage = e.message ?: "Rruga nuk u llogarit.") }
+            }
+        }
+    }
+
     // ---------- Settings, Vehicle, Sources, Favorites, History ----------
     fun setThemeMode(mode: ThemeMode) { store.saveThemeMode(mode); _state.update { it.copy(themeMode = mode) } }
     fun setVoiceGuidance(enabled: Boolean) { store.saveVoiceGuidanceEnabled(enabled); _state.update { it.copy(voiceGuidance = enabled) } }
     fun setNavigationTarget(target: NavigationTarget) { baseRepo.saveOptions(_state.value.options, target); _state.update { it.copy(navigationTarget = target) } }
-    fun updateVehicle(profile: VehicleProfile) { val c = profile.validated(); store.saveVehicleProfile(c); _state.update { it.copy(vehicle = c) } }
+    fun updateVehicle(profile: VehicleProfile) {
+        val c = profile.validated()
+        store.saveVehicleProfile(c)
+        _state.update {
+            it.copy(
+                vehicle = c,
+                telemetry = it.telemetry.copy(
+                    socPercent = c.socPercent,
+                    liveConsumptionKwhPer100Km = c.consumptionKwhPer100Km,
+                ),
+            )
+        }
+    }
     fun toggleChargerSource(id: ChargerSourceId, enabled: Boolean) {
         store.setSourceEnabled(id, enabled)
         _state.update { it.copy(enabledSources = store.enabledSources()) }
-        loadNearby(_state.value.mapCenter, focusMap = false)
+        if (_state.value.selectedRouteOption != null) planJourney() else loadNearby(_state.value.mapCenter, focusMap = false)
     }
-    fun saveOcmApiKey(key: String) { store.saveOcmApiKey(key); _state.update { it.copy(ocmApiKey = key.trim(), snackMessage = "Çelësi Open Charge Map u ruajt.") } }
+    fun saveOcmApiKey(key: String) { store.saveOcmApiKey(key); _state.update { it.copy(ocmApiKey = key.trim(), snackMessage = "Çelësi OCM u ruajt.") } }
 
     fun toggleFavorite(station: Station) {
         val list = store.toggleFavorite(station)
@@ -695,7 +851,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 favorites = list,
                 favoriteIds = list.map { s -> s.id() }.toSet(),
-                snackMessage = if (list.any { s -> s.id() == station.id() }) "U ruajt te të preferuarat (dhe në Android Auto)." else "U hoq nga të preferuarat.",
+                snackMessage = if (list.any { s -> s.id() == station.id() }) "U ruajt te të preferuarat." else "U hoq nga të preferuarat.",
             )
         }
     }
@@ -711,6 +867,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(locating = false, userLocation = point, mapCenter = point, mapFocusTick = if (focusAndSearch) it.mapFocusTick + 1 else it.mapFocusTick)
                 }
                 if (focusAndSearch) {
+                    if (_state.value.searchTab == SearchTab.NEAR) {
+                        _state.update { it.copy(routeOptions = emptyList(), routePicked = false, routeCommitted = false, activeJourney = null) }
+                    }
                     loadNearby(point, focusMap = false)
                     if (_state.value.routeOptions.isEmpty()) loadWeatherFor(null, point, null)
                 }
@@ -719,20 +878,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    fun useQuickRoute(origin: Repository.Place, dest: Repository.Place) {
-        _state.update { it.copy(originText = origin.label(), originPoint = origin.point(), destinationText = dest.label(), destinationPoint = dest.point(), searchTab = SearchTab.ROUTE) }
-        planJourney()
-    }
-
     fun loadHistoryEntry(entry: TripHistoryEntry) {
-        _state.update { it.copy(originText = entry.originLabel, originPoint = null, destinationText = entry.destinationLabel, destinationPoint = null, planMode = entry.mode, searchTab = SearchTab.ROUTE) }
+        _state.update {
+            it.copy(
+                originText = entry.originLabel,
+                originPoint = null,
+                destinationText = entry.destinationLabel,
+                destinationPoint = null,
+                planMode = entry.mode,
+                searchTab = SearchTab.ROUTE,
+                openPanel = MapPanel.NONE,
+            )
+        }
         planJourney()
     }
 
     fun clearHistory() { store.clearHistory(); _state.update { it.copy(history = emptyList(), snackMessage = "Historiku u pastrua.") } }
 
     override fun onCleared() {
-        cancelLocation.run(); stopRadarPlay(); activeTaskJob?.cancel(); weatherJob?.cancel(); travelJob?.cancel()
+        cancelLocation.run(); stopRadarPlay(); activeTaskJob?.cancel(); weatherJob?.cancel(); travelJob?.cancel(); obdJob?.cancel(); obd.disconnect()
         super.onCleared()
     }
 }

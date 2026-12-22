@@ -171,6 +171,30 @@ class AppStore(context: Context) {
         prefs.edit().putBoolean("voice_guidance", enabled).apply()
     }
 
+    fun open24Only(): Boolean = prefs.getBoolean("filter_open_24", false)
+
+    fun saveOpen24Only(enabled: Boolean) {
+        prefs.edit().putBoolean("filter_open_24", enabled).apply()
+    }
+
+    fun activeOnly(): Boolean = prefs.getBoolean("filter_active_only", false)
+
+    fun saveActiveOnly(enabled: Boolean) {
+        prefs.edit().putBoolean("filter_active_only", enabled).apply()
+    }
+
+    fun obdProfile(): ObdProfile = ObdProfile.fromId(prefs.getString("obd_profile", null))
+
+    fun saveObdProfile(profile: ObdProfile) {
+        prefs.edit().putString("obd_profile", profile.id).apply()
+    }
+
+    fun obdDeviceAddress(): String = prefs.getString("obd_device_addr", "").orEmpty()
+
+    fun saveObdDeviceAddress(address: String) {
+        prefs.edit().putString("obd_device_addr", address.trim()).apply()
+    }
+
     companion object {
         val DEFAULT_SKOPJE = Geo.Point(41.9981, 21.4254)
     }
