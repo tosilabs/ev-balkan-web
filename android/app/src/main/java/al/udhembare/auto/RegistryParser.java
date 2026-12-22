@@ -63,7 +63,18 @@ public final class RegistryParser {
                             match(connections, key.equals("type2_combo") ? "CCS2" : "Type 2", power(t.optString("socket:" + key + ":output")), options);
                     }
                 }
-                if (connections.isEmpty()) continue;
+                if (connections.isEmpty()) {
+                    if ("Të dy".equals(options.connector()) && options.minPowerKw() <= 0.0) {
+                        double fallbackKw = power(t.optString("maxpower", t.optString("charging_power", t.optString("socket:output"))));
+                        if (fallbackKw <= 0.0) {
+                            connections.put("I paspecifikuar", 0.0);
+                        } else {
+                            connections.put("I paspecifikuar", fallbackKw);
+                        }
+                    } else {
+                        continue;
+                    }
+                }
                 double max = connections.values().stream().mapToDouble(v -> v).max().orElse(0);
                 double maxDc = connections.getOrDefault("CCS2", 0.0);
                 double maxAc = connections.getOrDefault("Type 2", 0.0);

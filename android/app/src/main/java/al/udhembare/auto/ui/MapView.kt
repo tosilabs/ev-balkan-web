@@ -6,6 +6,7 @@ import al.udhembare.auto.ev.PlannedJourney
 import al.udhembare.auto.ev.RouteOption
 import al.udhembare.auto.ev.RouteWeatherPoint
 import al.udhembare.auto.ev.TerrainService
+import android.graphics.RectF
 import android.os.Bundle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -13,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -100,6 +102,17 @@ fun UdhembareMapView(
     var lastFitKey by remember { mutableStateOf<String?>(null) }
     var lastRadarUrl by remember { mutableStateOf<String?>(null) }
     val targetStyleUrl = if (isDark) STYLE_DARK else STYLE_LIGHT
+
+    val currentStations by rememberUpdatedState(stations)
+    val currentRouteOptions by rememberUpdatedState(routeOptions)
+    val currentSelectedRouteIndex by rememberUpdatedState(selectedRouteIndex)
+    val currentActiveJourney by rememberUpdatedState(activeJourney)
+    val currentPickMode by rememberUpdatedState(pickMode)
+    val currentOnStationSelected by rememberUpdatedState(onStationSelected)
+    val currentOnRouteOptionSelected by rememberUpdatedState(onRouteOptionSelected)
+    val currentOnWeatherPinSelected by rememberUpdatedState(onWeatherPinSelected)
+    val currentOnMapPicked by rememberUpdatedState(onMapPicked)
+    val currentOnUserDragged by rememberUpdatedState(onUserDragged)
 
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
@@ -247,7 +260,14 @@ fun UdhembareMapView(
         }
 
         // 4. Numbered EV charger pins matching Karikuesit list order & EAFO/AFIR colors!
-        val shownStations = if (navMode) stations.filter { it.power() >= 50.0 }.take(50) else stations.take(150)
+        // Respect the user's filters in both normal and navMode (never silently hide <50 kW).
+        val maxPins = 160
+        val shownStations = if (stations.size <= maxPins) {
+            stations
+        } else {
+            val step = stations.size.toDouble() / maxPins.toDouble()
+            List(maxPins) { i -> stations[(i * step).toInt().coerceIn(stations.indices)] }
+        }
         val stationFeatures = shownStations.mapIndexed { idx, s ->
             val color = when {
                 s.power() >= 150.0 -> "#7C3AED"
@@ -265,17 +285,17 @@ fun UdhembareMapView(
         upsertSource(style, SRC_STATIONS, FeatureCollection.fromFeatures(stationFeatures)) {
             style.addLayer(
                 CircleLayer("ud-stations-circle", SRC_STATIONS).withProperties(
-                    PropertyFactory.circleRadius(if (navMode) 8f else 11.5f),
+                    PropertyFactory.circleRadius(if (navMode) 11f else 12.5f),
                     PropertyFactory.circleColor(Expression.get("color")),
                     PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(2f),
+                    PropertyFactory.circleStrokeWidth(2.4f),
                 )
             )
             style.addLayer(
                 SymbolLayer("ud-stations-label", SRC_STATIONS).withProperties(
                     PropertyFactory.textField(Expression.get("num")),
                     PropertyFactory.textColor("#FFFFFF"),
-                    PropertyFactory.textSize(if (navMode) 8.5f else 10.5f),
+                    PropertyFactory.textSize(if (navMode) 9.5f else 10.5f),
                     PropertyFactory.textAllowOverlap(true),
                     PropertyFactory.textIgnorePlacement(true),
                 )
@@ -514,38 +534,53 @@ fun UdhembareMapView(
                 }
                 map.addOnCameraMoveStartedListener { reason ->
                     if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
-                        onUserDragged()
+                        currentOnUserDragged()
                     }
                 }
                 map.addOnMapClickListener { latLng ->
-                    if (pickMode) {
-                        onMapPicked(Geo.Point(latLng.latitude, latLng.longitude))
+                    if (currentPickMode) {
+                        currentOnMapPicked(Geo.Point(latLng.latitude, latLng.longitude))
                         return@addOnMapClickListener true
                     }
                     val screenPt = map.projection.toScreenLocation(latLng)
-                    // 1. Weather pin tap
-                    val wIdx = map.queryRenderedFeatures(screenPt, "ud-weather-bg").firstOrNull()?.getNumberProperty("wIndex")?.toInt()
-                    if (wIdx != null) {
-                        onWeatherPinSelected(wIdx)
-                        return@addOnMapClickListener true
-                    }
-                    // 2. Stop or numbered EV charger tap
-                    val stopId = map.queryRenderedFeatures(screenPt, "ud-stops-circle").firstOrNull()?.getStringProperty("id")
-                        ?: map.queryRenderedFeatures(screenPt, "ud-stations-circle").firstOrNull()?.getStringProperty("id")
+                    val hitRadius = 28f * context.resources.displayMetrics.density.coerceAtLeast(1f) * 0.65f
+                    val hitBox = RectF(
+                        screenPt.x - hitRadius,
+                        screenPt.y - hitRadius,
+                        screenPt.x + hitRadius,
+                        screenPt.y + hitRadius,
+                    )
+                    // 1. Stop or numbered EV charger tap (circle OR label layer, forgiving hit box!)
+                    val stopId = map.queryRenderedFeatures(hitBox, "ud-stops-circle", "ud-stops-label")
+                        .firstOrNull { !it.getStringProperty("id").isNullOrBlank() }
+                        ?.getStringProperty("id")
+                        ?: map.queryRenderedFeatures(hitBox, "ud-stations-circle", "ud-stations-label")
+                            .firstOrNull { !it.getStringProperty("id").isNullOrBlank() }
+                            ?.getStringProperty("id")
                     if (stopId != null) {
-                        val hit = routeOptions.getOrNull(selectedRouteIndex)?.journey?.stops?.firstOrNull { it.station.id() == stopId }?.station
-                            ?: activeJourney?.stops?.firstOrNull { it.station.id() == stopId }?.station
-                            ?: stations.firstOrNull { it.id() == stopId }
+                        val hit = currentRouteOptions.getOrNull(currentSelectedRouteIndex)
+                            ?.journey?.stops?.firstOrNull { it.station.id() == stopId }?.station
+                            ?: currentActiveJourney?.stops?.firstOrNull { it.station.id() == stopId }?.station
+                            ?: currentStations.firstOrNull { it.id() == stopId }
+                            ?: currentRouteOptions.getOrNull(currentSelectedRouteIndex)
+                                ?.corridorStations?.firstOrNull { it.id() == stopId }
                         if (hit != null) {
-                            onStationSelected(hit)
+                            currentOnStationSelected(hit)
                             return@addOnMapClickListener true
                         }
                     }
+                    // 2. Weather pin tap
+                    val wIdx = map.queryRenderedFeatures(hitBox, "ud-weather-bg", "ud-weather-label")
+                        .firstOrNull()?.getNumberProperty("wIndex")?.toInt()
+                    if (wIdx != null) {
+                        currentOnWeatherPinSelected(wIdx)
+                        return@addOnMapClickListener true
+                    }
                     // 3. Alternative route line tap
-                    val altIdx = map.queryRenderedFeatures(screenPt, "ud-alt-routes-line")
+                    val altIdx = map.queryRenderedFeatures(hitBox, "ud-alt-routes-line")
                         .firstOrNull()?.getNumberProperty("routeIndex")?.toInt()
-                    if (altIdx != null && altIdx in routeOptions.indices) {
-                        onRouteOptionSelected(altIdx)
+                    if (altIdx != null && altIdx in currentRouteOptions.indices) {
+                        currentOnRouteOptionSelected(altIdx)
                         return@addOnMapClickListener true
                     }
                     false
