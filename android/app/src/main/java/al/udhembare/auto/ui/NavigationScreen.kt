@@ -4,6 +4,7 @@ import al.udhembare.auto.Geo
 import al.udhembare.auto.Navigation
 import al.udhembare.auto.NavigationTarget
 import al.udhembare.auto.Station
+import al.udhembare.auto.ev.AdaptivePlanner
 import al.udhembare.auto.ev.EnergyModel
 import al.udhembare.auto.ev.NavRoute
 import al.udhembare.auto.ev.NavigationCore
@@ -35,12 +36,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -68,18 +71,26 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
-/** Full-screen calm 3D turn-by-turn navigation inside Udhëmbarë with live GPS, TTS voice & simulation preview. */
+/** Full-screen calm 2D/3D navigation with Audi e-tron-style live reachability & automatic charger proposal. */
 @SuppressLint("MissingPermission")
 @Composable
 fun InAppNavigationScreen(
     routeOption: RouteOption,
     filteredStations: List<Station> = routeOption.corridorStations,
     vehicle: VehicleProfile,
+    liveSocPercent: Double = vehicle.socPercent,
+    liveConsumptionKwhPer100Km: Double = vehicle.consumptionKwhPer100Km,
+    telemetrySourceLabel: String = "Vlerësim",
+    showElevationOverlay: Boolean = true,
     isDark: Boolean,
     voiceEnabledInitial: Boolean,
     onVoiceToggled: (Boolean) -> Unit,
+    onLiveSocChanged: (Double) -> Unit = {},
+    onLiveConsumptionChanged: (Double) -> Unit = {},
     onRerouteRequested: (Geo.Point) -> Unit,
+    onNavigateToStation: (Station) -> Unit = {},
     onExit: () -> Unit,
     onStationSelected: (Station) -> Unit,
 ) {
@@ -199,8 +210,19 @@ fun InAppNavigationScreen(
             .format(Date(System.currentTimeMillis() + (navProgress.remainingSeconds * 1000.0).toLong()))
     }
     val remainingMin = (navProgress.remainingSeconds / 60.0).toInt().coerceAtLeast(1)
-    val estUsedKwh = remember(navProgress.remainingKm, vehicle) { EnergyModel.energyForKm(navProgress.remainingKm, vehicle) }
-    val estArrSoc = (vehicle.socPercent - estUsedKwh / vehicle.usableKwh * 100.0).coerceAtLeast(0.0)
+    val reachability = remember(navProgress.progressKm, liveSocPercent, liveConsumptionKwhPer100Km, filteredStations, routeOption) {
+        AdaptivePlanner.evaluate(
+            progressKm = navProgress.progressKm,
+            totalRouteKm = route.totalKm,
+            journey = routeOption.journey,
+            corridorStations = filteredStations.ifEmpty { routeOption.corridorStations },
+            vehicle = vehicle,
+            liveSocPercent = liveSocPercent,
+            liveConsumptionKwhPer100Km = liveConsumptionKwhPer100Km,
+            ambientTempC = routeOption.weather?.avgTempC,
+        )
+    }
+    val estArrSoc = reachability.predictedArrivalSoc
     val camZoom = NavigationCore.cameraZoom(speedMps, navProgress.distanceToTurnKm)
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -212,7 +234,8 @@ fun InAppNavigationScreen(
             stations = filteredStations,
             routeOptions = listOf(routeOption),
             selectedRouteIndex = 0,
-            showElevationOverlay = false,
+            hideUnselectedRoutes = true,
+            showElevationOverlay = showElevationOverlay,
             activeJourney = routeOption.journey,
             userLocation = currentPos,
             navMode = true,
@@ -282,7 +305,7 @@ fun InAppNavigationScreen(
                 active = voiceEnabled,
             ) {
                 Icon(
-                    if (voiceEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                    if (voiceEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
                     contentDescription = "Zëri",
                     tint = if (voiceEnabled) Color.White else MaterialTheme.colorScheme.onSurface,
                 )
@@ -318,131 +341,178 @@ fun InAppNavigationScreen(
             }
         }
 
+        // Audi e-tron-style Real-Time Reachability Alert & Replacement Charger Proposal!
+        if (!reachability.reachable && selectedStation == null) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                shadowElevation = 10.dp,
+                color = Color(0xFFFEF2F2),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 10.dp, vertical = 126.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("⚠", fontSize = 18.sp)
+                    Text(
+                        text = reachability.message,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF991B1B),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    reachability.suggestedReplacement?.let { replacement ->
+                        Button(
+                            onClick = { onNavigateToStation(replacement) },
+                            colors = ButtonDefaults.buttonColors(containerColor = EvRed),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.height(34.dp),
+                        ) {
+                            Text("Shko", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
         // Floating selected charger popup card (when tapping any pin directly on the route!)
         selectedStation?.let { st ->
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(18.dp),
                 shadowElevation = 12.dp,
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 12.dp, vertical = 104.dp),
+                    .padding(horizontal = 10.dp, vertical = 126.dp),
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = st.name(),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = st.summary(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Text(st.name(), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(st.summary(), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
-                        FilledTonalButton(
-                            onClick = { selectedStation = null },
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
+                        FilledTonalButton(onClick = { selectedStation = null }, shape = RoundedCornerShape(10.dp), modifier = Modifier.height(34.dp)) {
                             Icon(Icons.Rounded.Close, contentDescription = "Mbyll", modifier = Modifier.size(16.dp))
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { selectedStation = null; onNavigateToStation(st) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1.2f).height(36.dp),
+                        ) {
+                            Icon(Icons.Rounded.Navigation, null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Navigo këtu", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
                         FilledTonalButton(
-                            onClick = {
-                                runCatching { Navigation.phone(context, NavigationTarget.WAZE, st.point()) }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Waze") }
+                            onClick = { runCatching { Navigation.phone(context, NavigationTarget.WAZE, st.point()) } },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(0.8f).height(36.dp),
+                        ) { Text("Waze", fontSize = 11.5.sp) }
                         FilledTonalButton(
-                            onClick = {
-                                runCatching { Navigation.phone(context, NavigationTarget.GOOGLE_MAPS, st.point()) }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Google Maps") }
+                            onClick = { runCatching { Navigation.phone(context, NavigationTarget.GOOGLE_MAPS, st.point()) } },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(0.8f).height(36.dp),
+                        ) { Text("Maps", fontSize = 11.5.sp) }
                     }
                 }
             }
         }
 
-        // Bottom driver HUD bar
+        // Compact one-handed bottom driver HUD bar with live SoC% & consumption calibration
         Surface(
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             shadowElevation = 12.dp,
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
                                 text = if (remainingMin >= 60) "${remainingMin / 60}h ${remainingMin % 60}m" else "$remainingMin min",
-                                fontSize = 24.sp,
+                                fontSize = 20.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = EvGreenDark,
                             )
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(8.dp))
                             Text(
                                 text = String.format(Locale.ROOT, "%.0f km · %s", navProgress.remainingKm, etaTime),
-                                style = MaterialTheme.typography.titleSmall,
+                                fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "${(speedMps * 3.6).toInt()} km/h · ~${estArrSoc.toInt()}% SoC · ⚡ ${filteredStations.size} karikues",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "${(speedMps * 3.6).toInt()} km/h · Mbërrin ~${estArrSoc.roundToInt()}% · ⚡ ${filteredStations.size}",
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = socColor(estArrSoc, vehicle.minReservePercent),
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilledTonalButton(
-                            onClick = {
-                                runCatching { Navigation.phone(context, NavigationTarget.WAZE, routeOption.journey.destination) }
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Text("Waze")
-                        }
+                            onClick = { runCatching { Navigation.phone(context, NavigationTarget.WAZE, routeOption.journey.destination) } },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.height(36.dp),
+                        ) { Text("Waze", fontSize = 11.5.sp) }
                         FilledTonalButton(
                             onClick = onExit,
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = EvRed.copy(alpha = 0.14f),
-                                contentColor = EvRed,
-                            ),
-                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = EvRed.copy(alpha = 0.14f), contentColor = EvRed),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.height(36.dp),
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Mbyll", modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Ndalo")
+                            Icon(Icons.Rounded.Close, contentDescription = "Ndalo", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(2.dp))
+                            Text("Ndalo", fontSize = 11.5.sp)
                         }
                     }
                 }
+                // Compact live vehicle telemetry strip (manual +/- calibration or live OBD-II!)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "$telemetrySourceLabel:",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TelemetryStepper(
+                        label = "${liveSocPercent.roundToInt()}%",
+                        onMinus = { onLiveSocChanged((liveSocPercent - 5.0).coerceAtLeast(5.0)) },
+                        onPlus = { onLiveSocChanged((liveSocPercent + 5.0).coerceAtMost(100.0)) },
+                    )
+                    TelemetryStepper(
+                        label = String.format(Locale.ROOT, "%.1f kWh/100", liveConsumptionKwhPer100Km),
+                        onMinus = { onLiveConsumptionChanged((liveConsumptionKwhPer100Km - 1.0).coerceAtLeast(10.0)) },
+                        onPlus = { onLiveConsumptionChanged((liveConsumptionKwhPer100Km + 1.0).coerceAtMost(45.0)) },
+                    )
+                }
                 if (navProgress.arrived) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("⚑ Mbërrite në destinacion!", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = EvGreenDark)
+                    Text("⚑ Mbërrite në destinacion!", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = EvGreenDark)
                 }
             }
         }
@@ -459,8 +529,33 @@ private fun NavCircleButton(
         shape = CircleShape,
         shadowElevation = 6.dp,
         color = if (active) BrandBlue else MaterialTheme.colorScheme.surface,
-        modifier = Modifier.size(46.dp).clickable(onClick = onClick),
+        modifier = Modifier.size(42.dp).clickable(onClick = onClick),
     ) {
         Box(contentAlignment = Alignment.Center) { content() }
+    }
+}
+
+@Composable
+private fun TelemetryStepper(
+    label: String,
+    onMinus: () -> Unit,
+    onPlus: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(99.dp))
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            modifier = Modifier.size(24.dp).background(MaterialTheme.colorScheme.surface, CircleShape).clickable(onClick = onMinus),
+            contentAlignment = Alignment.Center,
+        ) { Text("−", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+        Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Box(
+            modifier = Modifier.size(24.dp).background(MaterialTheme.colorScheme.surface, CircleShape).clickable(onClick = onPlus),
+            contentAlignment = Alignment.Center,
+        ) { Text("+", fontSize = 13.sp, fontWeight = FontWeight.Bold) }
     }
 }
