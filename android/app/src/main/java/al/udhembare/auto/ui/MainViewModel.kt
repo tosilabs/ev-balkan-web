@@ -251,11 +251,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setOpen24Only(v: Boolean) {
-        _state.update { it.copy(open24Only = v) }
+        _state.update { s ->
+            val next = s.copy(open24Only = v)
+            val sel = s.selectedRouteOption ?: return@update next
+            next.copy(stations = filterStations(sel.corridorStations, s.options, v, s.activeOnly))
+        }
     }
 
     fun setActiveOnly(v: Boolean) {
-        _state.update { it.copy(activeOnly = v) }
+        _state.update { s ->
+            val next = s.copy(activeOnly = v)
+            val sel = s.selectedRouteOption ?: return@update next
+            next.copy(stations = filterStations(sel.corridorStations, s.options, s.open24Only, v))
+        }
     }
 
     fun setRouteOrder(order: String) {
@@ -264,7 +272,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateFilters(options: SearchOptions) {
         baseRepo.saveOptions(options, _state.value.navigationTarget)
-        _state.update { it.copy(options = options, corridorKm = options.radiusKm().coerceIn(0.3, 100.0)) }
+        _state.update { s ->
+            val sel = s.selectedRouteOption
+            val filtered = if (sel != null) {
+                filterStations(sel.corridorStations, options, s.open24Only, s.activeOnly)
+            } else {
+                s.stations
+            }
+            s.copy(
+                options = options,
+                corridorKm = options.radiusKm().coerceIn(0.3, 100.0),
+                stations = filtered,
+                statusText = if (sel != null) "${s.routeOptions.size} rrugë · ${filtered.size} karikues" else s.statusText,
+            )
+        }
+    }
+
+    private fun filterStations(
+        list: List<Station>,
+        options: SearchOptions,
+        open24Only: Boolean,
+        activeOnly: Boolean,
+    ): List<Station> = list.filter { st ->
+        if (!options.matches(st)) return@filter false
+        if (open24Only && !st.hours().contains("24/7")) return@filter false
+        if (activeOnly && !st.hours().contains("Live:", ignoreCase = true)) return@filter false
+        true
     }
 
     fun runSearchFromDialog() {
@@ -344,13 +377,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun selectRouteOption(index: Int) {
         val opt = _state.value.routeOptions.getOrNull(index) ?: return
         store.saveActiveJourney(opt.journey)
-        _state.update {
-            it.copy(
+        _state.update { s ->
+            val filtered = filterStations(opt.corridorStations, s.options, s.open24Only, s.activeOnly)
+            s.copy(
                 selectedRouteIndex = index,
                 activeJourney = opt.journey,
-                stations = opt.corridorStations,
+                stations = filtered,
                 weather = opt.weather,
                 terrainCursorIndex = 0,
+                statusText = "${s.routeOptions.size} rrugë · ${filtered.size} karikues",
             )
         }
     }
@@ -422,8 +457,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         timestampMs = System.currentTimeMillis(),
                     )
                 )
-                _state.update {
-                    it.copy(
+                _state.update { s ->
+                    val filtered = filterStations(first.corridorStations, s.options, s.open24Only, s.activeOnly)
+                    s.copy(
                         loading = false,
                         originText = originPlace.label(),
                         originPoint = originPlace.point(),
@@ -432,13 +468,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         routeOptions = alt.options,
                         selectedRouteIndex = 0,
                         activeJourney = first.journey,
-                        stations = first.corridorStations,
+                        stations = filtered,
                         stationNote = alt.note,
                         weather = first.weather,
                         terrainCursorIndex = 0,
                         routeSheetMinimized = false,
                         history = store.history(),
-                        statusText = "${alt.options.size} rrugë · ${first.corridorStations.size} karikues",
+                        statusText = "${alt.options.size} rrugë · ${filtered.size} karikues",
                         statusIsError = false,
                     )
                 }
