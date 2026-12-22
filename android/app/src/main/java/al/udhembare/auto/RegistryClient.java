@@ -9,13 +9,13 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
-final class RegistryClient {
+public final class RegistryClient {
  static final String BASE="https://tosilabs.github.io/ev-balkan-web/data/";
  private final File directory;
- record Snapshot(JSONArray elements,String fetchedAt,boolean cached){}
- RegistryClient(Context context){directory=new File(context.getCacheDir(),"public-registry-v1");directory.mkdirs();}
+ public record Snapshot(JSONArray elements,String fetchedAt,boolean cached){}
+ public RegistryClient(Context context){directory=new File(context.getCacheDir(),"public-registry-v1");directory.mkdirs();}
  interface Validation {void check(JSONObject data);}
- Snapshot load(double[] box)throws Exception{
+ public Snapshot load(double[] box)throws Exception{
   AtomicBoolean stale=new AtomicBoolean(false);AtomicLong bytes=new AtomicLong();
   JSONObject index=read("registry-index.json",RegistryParser::validateIndex,stale,bytes,600000);
   JSONArray b=index.getJSONArray("bounds");if(box[0]<b.getDouble(0)||box[1]<b.getDouble(1)||box[2]>b.getDouble(2)||box[3]>b.getDouble(3))throw new IOException("Jashtë mbulimit të regjistrit të Ballkanit. Zgjidh një vend tjetër.");
@@ -41,13 +41,13 @@ final class RegistryClient {
    return next;
   }catch(Exception e){checkCancelled();if(saved==null)throw e;stale.set(true);return saved;}
  }
- static String http(String address,AtomicLong budget)throws IOException{
+ public static String http(String address,AtomicLong budget)throws IOException{
   checkCancelled();HttpURLConnection c=(HttpURLConnection)new URL(address).openConnection();c.setConnectTimeout(8000);c.setReadTimeout(12000);c.setInstanceFollowRedirects(false);c.setRequestProperty("User-Agent","UdhembareAndroid/0.1 (public charging registry)");
   try{if(c.getResponseCode()!=200)throw new IOException("Shërbimi nuk u përgjigj. Kontrollo internetin dhe provo përsëri.");
    try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] buffer=new byte[8192];int n;while((n=in.read(buffer))!=-1){checkCancelled();if(out.size()+n>8_000_000||budget.addAndGet(n)>48_000_000)throw new IOException("Përgjigjja është shumë e madhe. Ngushto kërkimin.");out.write(buffer,0,n);}return out.toString(StandardCharsets.UTF_8.name());}
   }finally{c.disconnect();}
  }
- static void checkCancelled()throws InterruptedIOException{if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Kërkimi u anulua.");}
+ public static void checkCancelled()throws InterruptedIOException{if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Kërkimi u anulua.");}
  private static String digest(String text)throws Exception{StringBuilder out=new StringBuilder();for(byte b:MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)))out.append(String.format(Locale.ROOT,"%02x",b&255));return out.toString();}
  private void trim(){File[] files=directory.listFiles();if(files==null)return;Arrays.sort(files,Comparator.comparingLong(File::lastModified));long size=0;for(File f:files)size+=f.length();for(File f:files)if(size>64_000_000){long n=f.length();if(f.delete())size-=n;}}
 }
