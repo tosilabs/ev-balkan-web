@@ -92,4 +92,34 @@ class JourneyPlannerTest {
         assertTrue("Initials must not contain parentheses: $initials", !initials.contains("("))
         assertEquals("IA", initials)
     }
+
+    @Test
+    fun terrainServiceSmoothsSpikesAndClassifiesGrades() {
+        val line = listOf(Geo.Point(42.0, 21.0), Geo.Point(42.0, 21.1))
+        val samples = al.udhembare.auto.ev.TerrainService.sampleRoute(line, spacingKm = 2.0, maxPoints = 5)
+        val profile = al.udhembare.auto.ev.TerrainService.makeProfile(
+            samples = samples,
+            rawElevations = listOf(200.0, 350.0, 400.0, 450.0, 300.0),
+            sources = listOf("Open-Meteo"),
+        )
+        assertTrue("Profile must have positive ascent", profile.ascentM > 0.0)
+        assertTrue("Profile must have positive descent", profile.descentM > 0.0)
+        assertEquals(al.udhembare.auto.ev.TerrainGrade.HIGH, al.udhembare.auto.ev.TerrainGrade.classify(5.0))
+        assertEquals(al.udhembare.auto.ev.TerrainGrade.DOWN, al.udhembare.auto.ev.TerrainGrade.classify(-3.0))
+        assertEquals(al.udhembare.auto.ev.TerrainGrade.LEVEL, al.udhembare.auto.ev.TerrainGrade.classify(0.5))
+    }
+
+    @Test
+    fun navigationCoreTranslatesAlbanianInstructionsAndMatchesOperators() {
+        val maneuver = org.json.JSONObject().put("type", "roundabout").put("exit", 2)
+        val (icon, instr, full) = al.udhembare.auto.ev.NavigationCore.turnInstruction(maneuver, "Rruga e Kombit")
+        assertEquals("⟳", icon)
+        assertTrue(instr.contains("daljen 2"))
+        assertTrue(full.contains("Rruga e Kombit"))
+
+        val evn = charger("evn", 5.0, 150.0, provider = "EVN Macedonia")
+        val op = al.udhembare.auto.ev.matchOperator(evn)
+        assertNotNull(op)
+        assertEquals("evn-mk", op!!.id)
+    }
 }

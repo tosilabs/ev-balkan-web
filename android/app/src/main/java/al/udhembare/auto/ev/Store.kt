@@ -139,6 +139,38 @@ class AppStore(context: Context) {
             .apply()
     }
 
+    fun enabledSources(): Set<ChargerSourceId> {
+        val raw = prefs.getStringSet("charger_sources_v1", null)
+            ?: return setOf(ChargerSourceId.REGISTRY, ChargerSourceId.OVERPASS)
+        return raw.mapNotNull { name -> runCatching { ChargerSourceId.valueOf(name) }.getOrNull() }
+            .toSet()
+            .ifEmpty { setOf(ChargerSourceId.REGISTRY) }
+    }
+
+    fun setSourceEnabled(id: ChargerSourceId, enabled: Boolean) {
+        val next = enabledSources().toMutableSet()
+        if (enabled) next.add(id) else if (next.size > 1) next.remove(id)
+        prefs.edit().putStringSet("charger_sources_v1", next.map { it.name }.toSet()).apply()
+    }
+
+    fun ocmApiKey(): String = prefs.getString("ocm_api_key", "").orEmpty()
+
+    fun saveOcmApiKey(key: String) {
+        prefs.edit().putString("ocm_api_key", key.trim()).apply()
+    }
+
+    fun elevationOverlayEnabled(): Boolean = prefs.getBoolean("elevation_overlay", true)
+
+    fun saveElevationOverlayEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("elevation_overlay", enabled).apply()
+    }
+
+    fun voiceGuidanceEnabled(): Boolean = prefs.getBoolean("voice_guidance", true)
+
+    fun saveVoiceGuidanceEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("voice_guidance", enabled).apply()
+    }
+
     companion object {
         val DEFAULT_SKOPJE = Geo.Point(41.9981, 21.4254)
     }
