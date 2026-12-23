@@ -437,6 +437,36 @@ final class CarUi {
         return new PaneTemplate.Builder(pane.build()).setTitle("Karikuesi").setHeaderAction(Action.BACK).build();
     }
 
+    /** Shows which live vehicle fields the connected Android Auto head unit exposes via CarHardwareManager. */
+    static PaneTemplate carInfoTemplate(CarContext context, CarHardwareReport report, Runnable onRefresh) {
+        CarHardwareReport r = report == null ? new CarHardwareReport() : report;
+        Pane pane = new Pane.Builder()
+                .addRow(new Row.Builder()
+                        .setTitle("Makina · API " + r.getCarAppApiLevel())
+                        .addText("Modeli: " + r.getModelStatus())
+                        .addText("Lidhësit EV: " + r.getConnectorsStatus())
+                        .build())
+                .addRow(new Row.Builder()
+                        .setTitle("Bateria & Autonomia")
+                        .addText("Bateria (SoC): " + r.getBatteryStatus())
+                        .addText("Autonomia: " + r.getRangeStatus())
+                        .build())
+                .addRow(new Row.Builder()
+                        .setTitle("Shpejtësia & Odometri")
+                        .addText("Shpejtësia: " + r.getSpeedStatus())
+                        .addText("Odometri: " + r.getOdometerStatus())
+                        .build())
+                .addAction(new Action.Builder()
+                        .setTitle("Rifresko")
+                        .setOnClickListener(onRefresh::run)
+                        .build())
+                .build();
+        return new PaneTemplate.Builder(pane)
+                .setTitle("Të dhënat e makinës (" + r.supportedCount() + "/6)")
+                .setHeaderAction(Action.BACK)
+                .build();
+    }
+
     static Step toCarStep(CarContext c, NavTurn turn) {
         Step.Builder step = new Step.Builder(turn.getFullText())
                 .setManeuver(toCarManeuver(c, turn));
