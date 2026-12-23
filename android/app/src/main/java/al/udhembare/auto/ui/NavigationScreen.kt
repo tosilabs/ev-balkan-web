@@ -90,6 +90,7 @@ fun InAppNavigationScreen(
     onLiveSocChanged: (Double) -> Unit = {},
     onLiveConsumptionChanged: (Double) -> Unit = {},
     onRerouteRequested: (Geo.Point) -> Unit,
+    onAddWaypointToRoute: (Station) -> Unit = {},
     onNavigateToStation: (Station) -> Unit = {},
     onExit: () -> Unit,
     onStationSelected: (Station) -> Unit,
@@ -369,12 +370,12 @@ fun InAppNavigationScreen(
                     )
                     reachability.suggestedReplacement?.let { replacement ->
                         Button(
-                            onClick = { onNavigateToStation(replacement) },
+                            onClick = { onAddWaypointToRoute(replacement) },
                             colors = ButtonDefaults.buttonColors(containerColor = EvRed),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.height(34.dp),
                         ) {
-                            Text("Shko", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            Text("+ Shto", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -399,7 +400,13 @@ fun InAppNavigationScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(st.name(), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = (if (st.along()) "km ${st.progressKm().roundToInt()} · " else "") + st.name(),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Text(st.summary(), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         FilledTonalButton(onClick = { selectedStation = null }, shape = RoundedCornerShape(10.dp), modifier = Modifier.height(34.dp)) {
@@ -408,24 +415,26 @@ fun InAppNavigationScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
+                            onClick = { selectedStation = null; onAddWaypointToRoute(st) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1.15f).height(36.dp),
+                        ) {
+                            Text("+ Shto", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        FilledTonalButton(
                             onClick = { selectedStation = null; onNavigateToStation(st) },
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1.2f).height(36.dp),
+                            modifier = Modifier.weight(1f).height(36.dp),
                         ) {
                             Icon(Icons.Rounded.Navigation, null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Navigo këtu", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(3.dp))
+                            Text("Zëvendëso", fontSize = 11.sp, maxLines = 1)
                         }
                         FilledTonalButton(
                             onClick = { runCatching { Navigation.phone(context, NavigationTarget.WAZE, st.point()) } },
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(0.8f).height(36.dp),
-                        ) { Text("Waze", fontSize = 11.5.sp) }
-                        FilledTonalButton(
-                            onClick = { runCatching { Navigation.phone(context, NavigationTarget.GOOGLE_MAPS, st.point()) } },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(0.8f).height(36.dp),
-                        ) { Text("Maps", fontSize = 11.5.sp) }
+                            modifier = Modifier.weight(0.75f).height(36.dp),
+                        ) { Text("Waze", fontSize = 11.sp, maxLines = 1) }
                     }
                 }
             }

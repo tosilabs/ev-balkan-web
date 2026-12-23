@@ -268,26 +268,38 @@ class EvRouteRepository(private val context: Context) {
         AlternativesResult(options, combinedStations, options.firstOrNull()?.note.orEmpty())
     }
 
-    /** Recompute turn-by-turn route for off-route rerouting during active 3D navigation. */
+    /** Recompute turn-by-turn route for off-route rerouting during active navigation. */
     suspend fun fetchDirectNavRoute(origin: Geo.Point, destination: Geo.Point): NavRoute =
-        withContext(Dispatchers.IO) {
-            val coords = "${origin.lon()},${origin.lat()};${destination.lon()},${destination.lat()}"
-            for (host in osrmHosts) {
-                try {
-                    val raw = RegistryClient.http(
-                        "$host/route/v1/driving/$coords?overview=full&geometries=geojson&steps=true&alternatives=false",
-                        AtomicLong(),
-                    )
-                    val obj = JSONObject(raw)
-                    if (obj.optString("code") == "Ok") {
-                        return@withContext NavigationCore.parseRoute(obj.getJSONArray("routes").getJSONObject(0))
-                    }
-                } catch (_: Exception) {
-                    RegistryClient.checkCancelled()
-                }
-            }
-            throw IOException("Rillogaritja e rrugës dështoi.")
+        fetchRouteWithWaypoints(origin, emptyList(), destination)
+
+    /** Compute a real multi-waypoint OSRM turn-by-turn route (origin -> chargers -> destination). */
+    suspend fun fetchRouteWithWaypoints(
+        origin: Geo.Point,
+        waypoints: List<Geo.Point>,
+        destination: Geo.Point,
+    ): NavRoute = withContext(Dispatchers.IO) {
+        val allPts = buildList {
+            add(origin)
+            addAll(waypoints)
+            add(destination)
         }
+        val coords = allPts.joinToString(";") { "${it.lon()},${it.lat()}" }
+        for (host in osrmHosts) {
+            try {
+                val raw = RegistryClient.http(
+                    "$host/route/v1/driving/$coords?overview=full&geometries=geojson&steps=true&alternatives=false",
+                    AtomicLong(),
+                )
+                val obj = JSONObject(raw)
+                if (obj.optString("code") == "Ok") {
+                    return@withContext NavigationCore.parseRoute(obj.getJSONArray("routes").getJSONObject(0))
+                }
+            } catch (_: Exception) {
+                RegistryClient.checkCancelled()
+            }
+        }
+        throw IOException("Rillogaritja e rrugës me ndalesa dështoi.")
+    }
 
     private fun fetchMatrix(
         host: String,

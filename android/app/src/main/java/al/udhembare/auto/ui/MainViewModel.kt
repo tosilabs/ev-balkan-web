@@ -821,6 +821,100 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Inserts an EV charger as a real stop along the active route (sorted by progressKm) and recalculates OSRM geometry! */
+    fun addWaypointToRoute(station: Station) {
+        val sel = _state.value.selectedRouteOption
+        if (sel == null) {
+            navigateDirectlyToStation(station)
+            return
+        }
+        val existing = sel.journey.stops.map { it.station }
+        if (existing.any { it.id() == station.id() }) {
+            _state.update { it.copy(snackMessage = "${station.name()} është tashmë në rrugë.") }
+            return
+        }
+        val updatedStops = (existing + station)
+            .sortedBy { if (it.along()) it.progressKm() else Geo.distance(sel.journey.origin, it.point()) }
+        rebuildRouteWithStops(sel, updatedStops, "${station.name()} u shtua në rrugë!")
+    }
+
+    /** Removes a stop/waypoint from the active route and recalculates the route. */
+    fun removeWaypointFromRoute(stationId: String) {
+        val sel = _state.value.selectedRouteOption ?: return
+        val updatedStops = sel.journey.stops.map { it.station }.filterNot { it.id() == stationId }
+        rebuildRouteWithStops(sel, updatedStops, "Ndalesa u hoq nga rruga.")
+    }
+
+    private fun rebuildRouteWithStops(sel: RouteOption, stopStations: List<Station>, toastMsg: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, openPanel = MapPanel.NONE, statusText = "Duke rillogaritur rrugën me ndalesa…") }
+            runCatching {
+                val origin = sel.journey.origin
+                val dest = sel.journey.destination
+                val nav = routeRepo.fetchRouteWithWaypoints(origin, stopStations.map { it.point() }, dest)
+                val v = _state.value.vehicle
+                val cons = _state.value.telemetry.liveConsumptionKwhPer100Km
+                val startSoc = _state.value.telemetry.socPercent
+                val totalKm = nav.totalKm
+                val plannedStops = stopStations.map { st ->
+                    val proj = Geo.project(st.point(), nav.line)
+                    val kmAlong = proj.alongKm()
+                    val usedToStop = kmAlong * cons / 100.0
+                    val arrSoc = (startSoc - usedToStop / v.usableKwh * 100.0).coerceIn(5.0, 100.0)
+                    val targetSoc = maxOf(arrSoc, 80.0)
+                    val compat = al.udhembare.auto.ev.EnergyModel.compatiblePower(st, v)
+                        ?: al.udhembare.auto.ev.CompatibleConnection(maxOf(st.power(), 22.0), st.connectors().contains("CCS2"), st.connectors().ifBlank { "EV" })
+                    val chargeMin = ((targetSoc - arrSoc) / 100.0 * v.usableKwh / compat.powerKw.coerceAtLeast(7.0) * 60.0).coerceIn(5.0, 90.0)
+                    al.udhembare.auto.ev.PlannedStop(st, arrSoc, targetSoc, chargeMin, 0.0, null, compat)
+                }
+                val totalChargeMin = plannedStops.sumOf { it.chargeMinutes }
+                val usedKwh = totalKm * cons / 100.0
+                val estArr = if (plannedStops.isEmpty()) {
+                    (startSoc - usedKwh / v.usableKwh * 100.0).coerceIn(0.0, 100.0)
+                } else {
+                    val lastStop = plannedStops.last()
+                    val remKm = (totalKm - Geo.project(lastStop.station.point(), nav.line).alongKm()).coerceAtLeast(0.0)
+                    (lastStop.targetSoc - remKm * cons / v.usableKwh).coerceIn(0.0, 100.0)
+                }
+                val updatedJourney = sel.journey.copy(
+                    arrivalSoc = estArr,
+                    totalMinutes = nav.durationSeconds / 60.0 + totalChargeMin,
+                    totalChargeMinutes = totalChargeMin,
+                    totalDistanceKm = totalKm,
+                    totalEnergyUsedKwh = usedKwh,
+                    stops = plannedStops,
+                    line = nav.line,
+                )
+                val updatedOpt = sel.copy(
+                    navRoute = nav,
+                    journey = updatedJourney,
+                    roadSummary = nav.summary,
+                )
+                store.saveActiveJourney(updatedJourney)
+                _state.update { s ->
+                    val opts = s.routeOptions.toMutableList()
+                    val idx = s.selectedRouteIndex.coerceIn(0, opts.lastIndex)
+                    if (opts.isNotEmpty()) opts[idx] = updatedOpt
+                    val filtered = filterStations(updatedOpt.corridorStations, s.options, s.open24Only, s.activeOnly)
+                    s.copy(
+                        loading = false,
+                        routeOptions = if (opts.isNotEmpty()) opts else listOf(updatedOpt),
+                        routePicked = true,
+                        routeCommitted = true,
+                        activeJourney = updatedJourney,
+                        stations = filtered,
+                        selectedStation = null,
+                        fitTick = s.fitTick + 1,
+                        snackMessage = toastMsg,
+                        statusText = "${filtered.size} karikues · ${plannedStops.size} ndalesa",
+                    )
+                }
+            }.onFailure { e ->
+                _state.update { it.copy(loading = false, snackMessage = e.message ?: "Rillogaritja dështoi.") }
+            }
+        }
+    }
+
     // ---------- Settings, Vehicle, Sources, Favorites, History ----------
     fun setThemeMode(mode: ThemeMode) { store.saveThemeMode(mode); _state.update { it.copy(themeMode = mode) } }
     fun setVoiceGuidance(enabled: Boolean) { store.saveVoiceGuidanceEnabled(enabled); _state.update { it.copy(voiceGuidance = enabled) } }

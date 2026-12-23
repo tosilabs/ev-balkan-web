@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
                         onLiveSocChanged = vm::updateLiveSoc,
                         onLiveConsumptionChanged = vm::updateLiveConsumption,
                         onRerouteRequested = vm::rerouteFrom,
+                        onAddWaypointToRoute = vm::addWaypointToRoute,
                         onNavigateToStation = vm::navigateDirectlyToStation,
                         onExit = vm::stopInAppNavigation,
                         onStationSelected = { vm.openStation(it) },
