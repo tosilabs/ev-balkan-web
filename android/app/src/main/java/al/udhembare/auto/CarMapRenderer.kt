@@ -316,7 +316,9 @@ class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
             )
         }
 
-        // EV Charger pins color-coded by speed tier (evenly sampled across entire route)
+        val density = carContext.resources.displayMetrics.density.coerceIn(1.5f, 3.0f)
+
+        // EV Charger pins color-coded by speed tier (crisp bitmaps, evenly sampled across entire route)
         val shownStations = if (stations.size <= 120) {
             stations
         } else {
@@ -331,27 +333,23 @@ class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
                 st.power() > 0.0 -> "#F59E0B"
                 else -> "#64748B"
             }
+            val num = "${i + 1}"
+            val imgId = "car-pin-st-$num-$color"
+            if (style.getImage(imgId) == null) {
+                runCatching {
+                    style.addImage(imgId, al.udhembare.auto.ui.MapPinRenderer.numberedPin(num, color, 28f, density))
+                }
+            }
             Feature.fromGeometry(Point.fromLngLat(st.point().lon(), st.point().lat())).apply {
-                addStringProperty("color", color)
-                addStringProperty("num", "${i + 1}")
+                addStringProperty("icon", imgId)
             }
         }
         upsert("car-stations-src", FeatureCollection.fromFeatures(stFeatures)) {
             style.addLayer(
-                CircleLayer("car-stations-circle", "car-stations-src").withProperties(
-                    PropertyFactory.circleRadius(12f),
-                    PropertyFactory.circleColor(Expression.get("color")),
-                    PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(2.5f),
-                )
-            )
-            style.addLayer(
-                SymbolLayer("car-stations-label", "car-stations-src").withProperties(
-                    PropertyFactory.textField(Expression.get("num")),
-                    PropertyFactory.textColor("#FFFFFF"),
-                    PropertyFactory.textSize(10.5f),
-                    PropertyFactory.textAllowOverlap(true),
-                    PropertyFactory.textIgnorePlacement(true),
+                SymbolLayer("car-stations-icon", "car-stations-src").withProperties(
+                    PropertyFactory.iconImage(Expression.get("icon")),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
                 )
             )
         }
@@ -359,26 +357,22 @@ class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
         // Planned ABRP stops
         val stopFeatures = (routeOptions.getOrNull(selectedRouteIndex)?.journey ?: activeJourney)
             ?.stops.orEmpty().mapIndexed { i, stop ->
+                val imgId = "car-pin-stop-${i + 1}"
+                if (style.getImage(imgId) == null) {
+                    runCatching {
+                        style.addImage(imgId, al.udhembare.auto.ui.MapPinRenderer.waypointPin("⚡${i + 1}", "#38BDF8", "#0F2540", density))
+                    }
+                }
                 Feature.fromGeometry(Point.fromLngLat(stop.station.point().lon(), stop.station.point().lat())).apply {
-                    addStringProperty("label", "⚡${i + 1}")
+                    addStringProperty("icon", imgId)
                 }
             }
         upsert("car-stops-src", FeatureCollection.fromFeatures(stopFeatures)) {
             style.addLayer(
-                CircleLayer("car-stops-circle", "car-stops-src").withProperties(
-                    PropertyFactory.circleRadius(15f),
-                    PropertyFactory.circleColor("#10B981"),
-                    PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(3f),
-                )
-            )
-            style.addLayer(
-                SymbolLayer("car-stops-label", "car-stops-src").withProperties(
-                    PropertyFactory.textField(Expression.get("label")),
-                    PropertyFactory.textColor("#FFFFFF"),
-                    PropertyFactory.textSize(11.5f),
-                    PropertyFactory.textAllowOverlap(true),
-                    PropertyFactory.textIgnorePlacement(true),
+                SymbolLayer("car-stops-icon", "car-stops-src").withProperties(
+                    PropertyFactory.iconImage(Expression.get("icon")),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
                 )
             )
         }

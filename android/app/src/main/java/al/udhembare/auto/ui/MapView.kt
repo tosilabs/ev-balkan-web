@@ -260,8 +260,10 @@ fun UdhembareMapView(
             )
         }
 
-        // 4. Numbered EV charger pins matching Karikuesit list order & EAFO/AFIR colors!
-        // Respect the user's filters in both normal and navMode (never silently hide <50 kW).
+        val density = context.resources.displayMetrics.density.coerceIn(1.5f, 3.5f)
+        val waypointIds = activeJourney?.stops.orEmpty().map { it.station.id() }.toSet()
+
+        // 4. Numbered EV charger pins rendered as crisp Android Canvas bitmaps (guaranteed visible on all GPUs!)
         val maxPins = 160
         val shownStations = if (stations.size <= maxPins) {
             stations
@@ -277,33 +279,30 @@ fun UdhembareMapView(
                 s.power() > 0.0 -> "#F59E0B"
                 else -> "#64748B"
             }
+            val num = "${idx + 1}"
+            val imgId = "ud-pin-st-$num-$color"
+            if (style.getImage(imgId) == null) {
+                runCatching {
+                    style.addImage(imgId, MapPinRenderer.numberedPin(num, color, if (navMode) 26f else 29f, density))
+                }
+            }
             Feature.fromGeometry(Point.fromLngLat(s.point().lon(), s.point().lat())).apply {
                 addStringProperty("id", s.id())
-                addStringProperty("color", color)
-                addStringProperty("num", "${idx + 1}")
+                addStringProperty("icon", imgId)
+                addStringProperty("isWp", if (s.id() in waypointIds) "1" else "0")
             }
         }
         upsertSource(style, SRC_STATIONS, FeatureCollection.fromFeatures(stationFeatures)) {
             style.addLayer(
-                CircleLayer("ud-stations-circle", SRC_STATIONS).withProperties(
-                    PropertyFactory.circleRadius(if (navMode) 11f else 12.5f),
-                    PropertyFactory.circleColor(Expression.get("color")),
-                    PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(2.4f),
-                )
-            )
-            style.addLayer(
-                SymbolLayer("ud-stations-label", SRC_STATIONS).withProperties(
-                    PropertyFactory.textField(Expression.get("num")),
-                    PropertyFactory.textColor("#FFFFFF"),
-                    PropertyFactory.textSize(if (navMode) 9.5f else 10.5f),
-                    PropertyFactory.textAllowOverlap(true),
-                    PropertyFactory.textIgnorePlacement(true),
+                SymbolLayer("ud-stations-icon", SRC_STATIONS).withProperties(
+                    PropertyFactory.iconImage(Expression.get("icon")),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
                 )
             )
         }
 
-        // 5. Interactive Weather Pins along the route (matches app.mjs drawWeatherPins!)
+        // 5. Interactive Weather Pills along the route (crisp bitmap pills!)
         val wFeatures = if (showWeatherPins && !navMode) {
             weatherPins.mapIndexed { i, wp ->
                 val tempTxt = wp.temperatureC?.let { "${wp.icon} ${Math.round(it)}°" } ?: wp.icon
@@ -317,86 +316,80 @@ fun UdhembareMapView(
                     wp.advisories.isNotEmpty() -> "#FEF3C7"
                     else -> "#FFFFFF"
                 }
+                val imgId = "ud-pin-w-$i-$tempTxt-$borderHex"
+                if (style.getImage(imgId) == null) {
+                    runCatching {
+                        style.addImage(imgId, MapPinRenderer.weatherPill(tempTxt, bgHex, borderHex, density))
+                    }
+                }
                 Feature.fromGeometry(Point.fromLngLat(wp.point.lon(), wp.point.lat())).apply {
                     addNumberProperty("wIndex", i)
-                    addStringProperty("label", tempTxt)
-                    addStringProperty("border", borderHex)
-                    addStringProperty("bg", bgHex)
+                    addStringProperty("icon", imgId)
                 }
             }
         } else emptyList()
         upsertSource(style, SRC_WEATHER, FeatureCollection.fromFeatures(wFeatures)) {
             style.addLayer(
-                CircleLayer("ud-weather-bg", SRC_WEATHER).withProperties(
-                    PropertyFactory.circleRadius(18f),
-                    PropertyFactory.circleColor(Expression.get("bg")),
-                    PropertyFactory.circleStrokeColor(Expression.get("border")),
-                    PropertyFactory.circleStrokeWidth(2.2f),
-                )
-            )
-            style.addLayer(
-                SymbolLayer("ud-weather-label", SRC_WEATHER).withProperties(
-                    PropertyFactory.textField(Expression.get("label")),
-                    PropertyFactory.textColor("#152D46"),
-                    PropertyFactory.textSize(10f),
-                    PropertyFactory.textAllowOverlap(true),
-                    PropertyFactory.textIgnorePlacement(true),
+                SymbolLayer("ud-weather-icon", SRC_WEATHER).withProperties(
+                    PropertyFactory.iconImage(Expression.get("icon")),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
                 )
             )
         }
 
-        // 6. Origin, numbered ABRP charging stops, and destination markers
+        // 6. Origin (N), numbered charging stops / added waypoints (⚡1), and destination (D)
         val j = selectedOption?.journey ?: activeJourney
         val stopFeatures = buildList {
             if (j != null) {
+                if (style.getImage("ud-pin-origin") == null) {
+                    runCatching { style.addImage("ud-pin-origin", MapPinRenderer.waypointPin("N", "#10B981", "#059669", density)) }
+                }
                 add(Feature.fromGeometry(Point.fromLngLat(j.origin.lon(), j.origin.lat())).apply {
-                    addStringProperty("color", "#10B981")
-                    addStringProperty("label", "N")
+                    addStringProperty("icon", "ud-pin-origin")
                 })
                 j.stops.forEachIndexed { idx, stop ->
+                    val label = "⚡${idx + 1}"
+                    val imgId = "ud-pin-stop-${idx + 1}"
+                    if (style.getImage(imgId) == null) {
+                        runCatching { style.addImage(imgId, MapPinRenderer.waypointPin(label, "#38BDF8", "#0F2540", density)) }
+                    }
                     add(Feature.fromGeometry(Point.fromLngLat(stop.station.point().lon(), stop.station.point().lat())).apply {
                         addStringProperty("id", stop.station.id())
-                        addStringProperty("color", "#0F2540")
-                        addStringProperty("label", "⚡${idx + 1}")
+                        addStringProperty("icon", imgId)
                     })
                 }
+                if (style.getImage("ud-pin-dest") == null) {
+                    runCatching { style.addImage("ud-pin-dest", MapPinRenderer.waypointPin("D", "#FCA5A5", "#DC2626", density)) }
+                }
                 add(Feature.fromGeometry(Point.fromLngLat(j.destination.lon(), j.destination.lat())).apply {
-                    addStringProperty("color", "#EF4444")
-                    addStringProperty("label", "D")
+                    addStringProperty("icon", "ud-pin-dest")
                 })
             }
         }
         upsertSource(style, SRC_STOPS, FeatureCollection.fromFeatures(stopFeatures)) {
             style.addLayer(
-                CircleLayer("ud-stops-circle", SRC_STOPS).withProperties(
-                    PropertyFactory.circleRadius(14f),
-                    PropertyFactory.circleColor(Expression.get("color")),
-                    PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(2.5f),
-                )
-            )
-            style.addLayer(
-                SymbolLayer("ud-stops-label", SRC_STOPS).withProperties(
-                    PropertyFactory.textField(Expression.get("label")),
-                    PropertyFactory.textColor("#FFFFFF"),
-                    PropertyFactory.textSize(11f),
-                    PropertyFactory.textAllowOverlap(true),
-                    PropertyFactory.textIgnorePlacement(true),
+                SymbolLayer("ud-stops-icon", SRC_STOPS).withProperties(
+                    PropertyFactory.iconImage(Expression.get("icon")),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
                 )
             )
         }
 
         // 7. Live Terrain Scrubber Cursor pin on route
         val cursorFeatures = if (terrainCursorPoint != null) {
+            if (style.getImage("ud-pin-cursor") == null) {
+                runCatching { style.addImage("ud-pin-cursor", MapPinRenderer.numberedPin("●", "#F59E0B", 22f, density)) }
+            }
             listOf(Feature.fromGeometry(Point.fromLngLat(terrainCursorPoint.lon(), terrainCursorPoint.lat())))
         } else emptyList()
         upsertSource(style, SRC_TERRAIN_CURSOR, FeatureCollection.fromFeatures(cursorFeatures)) {
             style.addLayer(
-                CircleLayer("ud-terrain-cursor", SRC_TERRAIN_CURSOR).withProperties(
-                    PropertyFactory.circleRadius(9f),
-                    PropertyFactory.circleColor("#F59E0B"),
-                    PropertyFactory.circleStrokeColor("#FFFFFF"),
-                    PropertyFactory.circleStrokeWidth(3f),
+                SymbolLayer("ud-terrain-cursor", SRC_TERRAIN_CURSOR).withProperties(
+                    PropertyFactory.iconImage("ud-pin-cursor"),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
                 )
             )
         }
@@ -551,11 +544,11 @@ fun UdhembareMapView(
                         screenPt.x + hitRadius,
                         screenPt.y + hitRadius,
                     )
-                    // 1. Stop or numbered EV charger tap (circle OR label layer, forgiving hit box!)
-                    val stopId = map.queryRenderedFeatures(hitBox, "ud-stops-circle", "ud-stops-label")
+                    // 1. Stop or numbered EV charger tap (bitmap icon layer, forgiving hit box!)
+                    val stopId = map.queryRenderedFeatures(hitBox, "ud-stops-icon")
                         .firstOrNull { !it.getStringProperty("id").isNullOrBlank() }
                         ?.getStringProperty("id")
-                        ?: map.queryRenderedFeatures(hitBox, "ud-stations-circle", "ud-stations-label")
+                        ?: map.queryRenderedFeatures(hitBox, "ud-stations-icon")
                             .firstOrNull { !it.getStringProperty("id").isNullOrBlank() }
                             ?.getStringProperty("id")
                     if (stopId != null) {
@@ -571,7 +564,7 @@ fun UdhembareMapView(
                         }
                     }
                     // 2. Weather pin tap
-                    val wIdx = map.queryRenderedFeatures(hitBox, "ud-weather-bg", "ud-weather-label")
+                    val wIdx = map.queryRenderedFeatures(hitBox, "ud-weather-icon")
                         .firstOrNull()?.getNumberProperty("wIndex")?.toInt()
                     if (wIdx != null) {
                         currentOnWeatherPinSelected(wIdx)

@@ -32,6 +32,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.AltRoute
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -236,7 +238,7 @@ fun UdhembareMainScreen(
                     ) {
                         ModePill(
                             label = "Rrugë",
-                            icon = Icons.Rounded.AltRoute,
+                            icon = Icons.AutoMirrored.Rounded.AltRoute,
                             selected = state.searchTab == SearchTab.ROUTE,
                             modifier = Modifier.weight(1f),
                         ) { vm.setSearchTab(SearchTab.ROUTE) }
@@ -472,7 +474,7 @@ private fun RouteThumbPanel(
                             contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier.height(40.dp),
                         ) {
-                            Icon(Icons.Rounded.ArrowBack, contentDescription = "Kthehu", modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Kthehu", modifier = Modifier.size(18.dp))
                         }
                         Button(
                             onClick = { vm.commitSelectedRoute() },
@@ -907,19 +909,37 @@ private fun BoxScope.StationSheet(
 ) {
     val context = LocalContext.current
     val isFav = station.id() in state.favoriteIds
+    val hasActiveRoute = state.selectedRouteOption != null
+    val isAlreadyStop = state.selectedRouteOption?.journey?.stops?.any { it.station.id() == station.id() } == true
     val op = remember(station) { matchOperator(station) }
 
     CompactSheet(
         title = station.name(),
-        subtitle = "${station.connectors()} · ${if (station.power() > 0) "deri ${station.power().roundToInt()} kW" else "kW ?"} · ${station.provider()}",
+        subtitle = buildString {
+            if (station.along()) append("km ${station.progressKm().roundToInt()} · ")
+            append(station.connectors())
+            append(" · ")
+            append(if (station.power() > 0) "deri ${station.power().roundToInt()} kW" else "kW ?")
+            append(" · ")
+            append(station.provider())
+        },
         onClose = { vm.openStation(null) },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = state.stationTravel?.let { String.format(Locale.ROOT, "%.1f km · ~%.0f min", it.distanceKm, it.durationMin) }
-                        ?: if (state.stationTravelLoading) "Duke llogaritur…" else station.summary(),
+                    text = buildString {
+                        if (station.along()) {
+                            append(String.format(Locale.ROOT, "Në km %.1f të rrugës (%.0f m nga vija)", station.progressKm(), station.distanceKm() * 1000))
+                        } else {
+                            append(
+                                state.stationTravel?.let { String.format(Locale.ROOT, "%.1f km · ~%.0f min", it.distanceKm, it.durationMin) }
+                                    ?: if (state.stationTravelLoading) "Duke llogaritur…" else station.summary()
+                            )
+                        }
+                    },
                     fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
@@ -940,43 +960,72 @@ private fun BoxScope.StationSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Primary in-app navigation choices (add to route vs replace route)
+            if (hasActiveRoute) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = {
+                            if (isAlreadyStop) vm.removeWaypointFromRoute(station.id())
+                            else vm.addWaypointToRoute(station)
+                        },
+                        colors = if (isAlreadyStop) {
+                            ButtonDefaults.buttonColors(containerColor = EvRed)
+                        } else {
+                            ButtonDefaults.buttonColors()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier.weight(1.25f).height(40.dp),
+                    ) {
+                        Icon(if (isAlreadyStop) Icons.Rounded.Remove else Icons.Rounded.Add, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isAlreadyStop) "Hiq nga rruga" else "Shto në rrugë", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = { vm.navigateDirectlyToStation(station) },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier.weight(1f).height(40.dp),
+                    ) {
+                        Icon(Icons.Rounded.Navigation, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Zëvendëso", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+            } else {
                 Button(
                     onClick = { vm.navigateDirectlyToStation(station) },
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1.2f).height(40.dp),
+                    modifier = Modifier.fillMaxWidth().height(40.dp),
                 ) {
                     Icon(Icons.Rounded.Navigation, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Navigo këtu", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(5.dp))
+                    Text("Navigo këtu (në app)", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                 }
-                FilledTonalButton(
-                    onClick = {
-                        runCatching { Navigation.phone(context, al.udhembare.auto.NavigationTarget.WAZE, station.point()) }
-                            .onFailure { onError(it.message ?: "Waze nuk është instaluar.") }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(40.dp),
-                ) { Text("Waze", fontSize = 12.sp) }
-                FilledTonalButton(
-                    onClick = {
-                        runCatching { Navigation.phone(context, al.udhembare.auto.NavigationTarget.GOOGLE_MAPS, station.point()) }
-                            .onFailure { onError(it.message ?: "Google Maps nuk është instaluar.") }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(40.dp),
-                ) { Text("Maps", fontSize = 12.sp) }
             }
-            if (op != null && op.website.isNotBlank()) {
-                Text(
-                    "Hap operatorin: ${op.name}",
-                    fontSize = 11.5.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable {
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(op.website))) }
-                    },
-                )
+            // Secondary share/export options
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Ndaj jashtë:", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                CompactChip("Waze", false) {
+                    runCatching { Navigation.phone(context, al.udhembare.auto.NavigationTarget.WAZE, station.point()) }
+                        .onFailure { onError(it.message ?: "Waze nuk është instaluar.") }
+                }
+                CompactChip("Google Maps", false) {
+                    runCatching { Navigation.phone(context, al.udhembare.auto.NavigationTarget.GOOGLE_MAPS, station.point()) }
+                        .onFailure { onError(it.message ?: "Google Maps nuk është instaluar.") }
+                }
+                if (op != null && op.website.isNotBlank()) {
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        op.name.substringBefore(" ·"),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(op.website))) }
+                        },
+                    )
+                }
             }
         }
     }
@@ -984,38 +1033,72 @@ private fun BoxScope.StationSheet(
 
 @Composable
 private fun BoxScope.StationsListSheet(state: MainUiState, vm: MainViewModel) {
+    val waypointIds = state.selectedRouteOption?.journey?.stops.orEmpty().map { it.station.id() }.toSet()
     CompactSheet(
         title = "Karikuesit (${state.stations.size})",
-        subtitle = state.options.summary(),
+        subtitle = state.options.summary() + if (state.selectedRouteOption != null) " · sipas km në rrugë" else "",
         onClose = { vm.openPanel(MapPanel.NONE) },
     ) {
         if (state.stations.isEmpty()) {
             Text("Nuk u gjetën karikues me filtrat aktualë.", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                itemsIndexed(state.stations.take(120)) { idx, st ->
+                itemsIndexed(state.stations.take(160)) { idx, st ->
+                    val isWp = st.id() in waypointIds
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .background(
+                                if (isWp) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            )
                             .clickable { vm.openStation(st) }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Box(
-                            modifier = Modifier.size(26.dp).clip(CircleShape).background(powerTierColor(st.power())),
+                            modifier = Modifier.size(26.dp).clip(CircleShape).background(if (isWp) BrandNavy else powerTierColor(st.power())),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("${idx + 1}", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(if (isWp) "⚡" else "${idx + 1}", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold)
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(st.name(), fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(st.summary(), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                if (st.along()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(BrandBlue.copy(alpha = 0.16f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    ) {
+                                        Text(
+                                            text = "km ${st.progressKm().roundToInt()}",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = BrandBlue,
+                                        )
+                                    }
+                                }
+                                Text(st.name(), fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text(
+                                text = buildString {
+                                    if (st.along()) append(String.format(Locale.ROOT, "%.0f m nga vija · ", st.distanceKm() * 1000))
+                                    else append(String.format(Locale.ROOT, "%.1f km · ", st.distanceKm()))
+                                    append(st.connectors())
+                                    if (st.provider().isNotBlank() && st.provider() != "I panjohur") append(" · ${st.provider()}")
+                                    if (isWp) append(" · Në rrugë")
+                                },
+                                fontSize = 10.8.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         Text(
                             if (st.power() > 0) "${st.power().roundToInt()} kW" else "—",
