@@ -849,6 +849,41 @@ private fun BoxScope.SettingsSheet(state: MainUiState, vm: MainViewModel) {
 
             HorizontalDivider()
 
+            // 2b. ANDROID AUTO LIVE CAR HARDWARE DIAGNOSTICS
+            SectionLabel("TË DHËNAT NGA ANDROID AUTO (LIVE)")
+            val hw = state.carHardwareReport
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                if (hw == null || !hw.connected) {
+                    Text(
+                        "Ende pa lidhje me Android Auto. Sapo të lidhesh me makinën, këtu shfaqet saktësisht cilat të dhëna i jep vetura (Bateria, Autonomia, Lidhësit, Shpejtësia, Odometri).",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(
+                        "Lidhur · Car App API ${hw.carAppApiLevel} · ${hw.supportedCount()}/6 të mbështetura",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (hw.supportedCount() > 0) EvGreenDark else MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text("Modeli: ${hw.modelStatus}", fontSize = 11.sp)
+                    Text("Bateria (SoC): ${hw.batteryStatus}", fontSize = 11.sp)
+                    Text("Autonomia: ${hw.rangeStatus}", fontSize = 11.sp)
+                    Text("Lidhësit EV: ${hw.connectorsStatus}", fontSize = 11.sp)
+                    Text("Shpejtësia: ${hw.speedStatus}", fontSize = 11.sp)
+                    Text("Odometri: ${hw.odometerStatus}", fontSize = 11.sp)
+                }
+            }
+
+            HorizontalDivider()
+
             // 3. MAP, THEME & CHARGER SOURCES
             SectionLabel("HARTA, TEMA & BURIMET")
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

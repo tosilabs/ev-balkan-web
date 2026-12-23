@@ -178,4 +178,19 @@ public class CarUiTest {
         assertTrue(any.matches(fastDc));
         assertTrue(any.matches(ac22));
     }
+
+    @Test
+    public void carInfoTemplateAndHardwareReportFormatProperly() {
+        CarHardwareReport report = new CarHardwareReport(
+                true, 5, "✓ Audi e-tron 55 2022", "✓ 74% live", "✓ 260 km live",
+                "✓ CCS2 / Type 2", "✕ Nuk jepet nga makina", "✕ Nuk jepet nga makina",
+                74.0, 260.0, 1000L
+        );
+        assertEquals(4, report.supportedCount());
+        CarHardwareReport roundTrip = CarHardwareReport.Companion.fromJson(report.toJson());
+        assertEquals(74.0, roundTrip.getLiveBatteryPercent(), 0.01);
+        PaneTemplate tpl = CarUi.carInfoTemplate(context, report, () -> {});
+        assertEquals(3, tpl.getPane().getRows().size());
+        assertTrue(tpl.getTitle().toString().contains("4/6"));
+    }
 }

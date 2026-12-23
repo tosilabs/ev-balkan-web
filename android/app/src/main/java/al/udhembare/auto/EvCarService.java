@@ -80,11 +80,15 @@ public final class EvCarService extends CarAppService {
         double lastProgressKm = 0.0;
 
         WazeNavScreen rootScreen;
+        CarHardwareProbe hardwareProbe;
+        CarHardwareReport carReport = new CarHardwareReport();
+        CarInfoScreen activeCarInfoScreen;
 
         EvSession() {
             getLifecycle().addObserver((LifecycleEventObserver) (source, event) -> {
                 if (event == Lifecycle.Event.ON_DESTROY) {
                     stopLocationUpdates();
+                    if (hardwareProbe != null) hardwareProbe.stop();
                     if (navigating && navManager != null) {
                         try { navManager.navigationEnded(); } catch (RuntimeException ignored) {}
                     }
@@ -106,6 +110,13 @@ public final class EvCarService extends CarAppService {
             mapRenderer.updateTheme(c.isDarkMode());
             mapRenderer.updatePosition(currentPoint, currentBearing, 0.0);
             mapRenderer.updateData(mapStations, previewOptions, previewIndex, activeJourney);
+
+            hardwareProbe = new CarHardwareProbe(c, report -> {
+                carReport = report;
+                if (activeCarInfoScreen != null) activeCarInfoScreen.invalidate();
+                return kotlin.Unit.INSTANCE;
+            });
+            hardwareProbe.start();
 
             try {
                 navManager = c.getCarService(NavigationManager.class);
@@ -756,6 +767,9 @@ public final class EvCarService extends CarAppService {
             ItemList.Builder list = new ItemList.Builder();
             String title = "Filtrat";
             if (kind == 0) {
+                list.addItem(row("Të dhënat e makinës (Live)",
+                        session != null ? session.carReport.supportedCount() + "/6 të disponueshme" : "Shiko sensorët",
+                        () -> getScreenManager().push(new CarInfoScreen(getCarContext(), session))));
                 list.addItem(row("Lidhësi", o.connector(), () -> getScreenManager().push(new FiltersScreen(getCarContext(), session, 1))));
                 list.addItem(row("Fuqia minimale", o.minPowerKw() + " kW", () -> getScreenManager().push(new FiltersScreen(getCarContext(), session, 2))));
                 list.addItem(row("Rrezja / korridori", o.radiusKm() + " km", () -> getScreenManager().push(new FiltersScreen(getCarContext(), session, 3))));
@@ -782,6 +796,35 @@ public final class EvCarService extends CarAppService {
 
         private static Row row(String title, String subtitle, Runnable click) {
             return new Row.Builder().setTitle(title).addText(subtitle).setBrowsable(true).setOnClickListener(click::run).build();
+        }
+    }
+
+    static final class CarInfoScreen extends Screen {
+        final EvSession session;
+
+        CarInfoScreen(CarContext c, EvSession session) {
+            super(c);
+            this.session = session;
+            getLifecycle().addObserver((LifecycleEventObserver) (source, event) -> {
+                if (event == Lifecycle.Event.ON_RESUME && session != null) {
+                    session.activeCarInfoScreen = this;
+                } else if (event == Lifecycle.Event.ON_PAUSE && session != null && session.activeCarInfoScreen == this) {
+                    session.activeCarInfoScreen = null;
+                }
+            });
+        }
+
+        @Override
+        @NonNull
+        public Template onGetTemplate() {
+            CarHardwareReport report = session != null ? session.carReport : new CarHardwareReport();
+            return CarUi.carInfoTemplate(getCarContext(), report, () -> {
+                if (session != null && session.hardwareProbe != null) {
+                    session.hardwareProbe.stop();
+                    session.hardwareProbe.start();
+                }
+                invalidate();
+            });
         }
     }
 }

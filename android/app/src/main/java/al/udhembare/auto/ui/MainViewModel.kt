@@ -83,6 +83,7 @@ data class MainUiState(
     val obdDeviceAddress: String = "",
     val pairedObdDevices: List<PairedObdDevice> = emptyList(),
     val obdConnecting: Boolean = false,
+    val carHardwareReport: al.udhembare.auto.CarHardwareReport? = null,
     val telemetry: TelemetrySnapshot = TelemetrySnapshot(
         socPercent = 80.0,
         liveConsumptionKwhPer100Km = 22.8,
@@ -212,7 +213,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun openPanel(panel: MapPanel) {
         if (panel != MapPanel.WEATHER) stopRadarPlay()
         if (panel == MapPanel.SETTINGS) refreshPairedObdDevices()
-        _state.update { it.copy(openPanel = panel, originSuggestions = emptyList(), destSuggestions = emptyList()) }
+        _state.update {
+            it.copy(
+                openPanel = panel,
+                originSuggestions = emptyList(),
+                destSuggestions = emptyList(),
+                carHardwareReport = if (panel == MapPanel.SETTINGS) store.carHardwareReport() else it.carHardwareReport,
+            )
+        }
     }
 
     fun closePanels() {

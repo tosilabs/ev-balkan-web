@@ -195,6 +195,15 @@ class AppStore(context: Context) {
         prefs.edit().putString("obd_device_addr", address.trim()).apply()
     }
 
+    fun carHardwareReport(): al.udhembare.auto.CarHardwareReport? {
+        val raw = prefs.getString("car_hw_report_v1", null) ?: return null
+        return runCatching { al.udhembare.auto.CarHardwareReport.fromJson(JSONObject(raw)) }.getOrNull()
+    }
+
+    fun saveCarHardwareReport(report: al.udhembare.auto.CarHardwareReport) {
+        prefs.edit().putString("car_hw_report_v1", report.toJson().toString()).apply()
+    }
+
     companion object {
         val DEFAULT_SKOPJE = Geo.Point(41.9981, 21.4254)
     }
